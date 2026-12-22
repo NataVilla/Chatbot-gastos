@@ -10,6 +10,7 @@ from telegram.ext import Application
 
 from app.bot import build_application
 from app.config import WEBHOOK_PATH, Settings, get_settings
+from app.db import crear_engine, crear_sesiones
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
 # httpx registra cada URL, y la URL de Telegram lleva el token: lo silenciamos.
@@ -19,9 +20,16 @@ logger = logging.getLogger(__name__)
 
 def create_app(settings: Settings | None = None, telegram_app: Application | None = None) -> FastAPI:
     settings = settings or get_settings()
-    telegram_app = telegram_app or build_application(
-        settings.telegram_bot_token, settings.allowed_user_id, webhook_mode=True
-    )
+    engine = None
+    if telegram_app is None:
+        engine = crear_engine(settings.database_url)
+        telegram_app = build_application(
+            settings.telegram_bot_token,
+            settings.allowed_user_id,
+            webhook_mode=True,
+            sesiones=crear_sesiones(engine),
+            zona_horaria=settings.timezone,
+        )
 
     if not settings.webhook_secret:
         logger.warning("WEBHOOK_SECRET está vacío: cualquiera que conozca la URL podría enviar updates.")
@@ -42,6 +50,8 @@ def create_app(settings: Settings | None = None, telegram_app: Application | Non
         yield
         await telegram_app.stop()
         await telegram_app.shutdown()
+        if engine is not None:
+            await engine.dispose()
 
     app = FastAPI(title="Chatbot de gastos", lifespan=lifespan)
 

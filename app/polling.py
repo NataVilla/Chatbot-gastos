@@ -6,9 +6,11 @@ No necesita dominio ni túnel. Corre con:  python -m app.polling
 import logging
 
 from telegram import Update
+from telegram.ext import Application
 
 from app.bot import build_application
 from app.config import get_settings
+from app.db import crear_engine, crear_sesiones
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -16,8 +18,18 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 def main() -> None:
     settings = get_settings()
+    engine = crear_engine(settings.database_url)
+
+    async def cerrar_base_de_datos(_: Application) -> None:
+        await engine.dispose()
+
     application = build_application(
-        settings.telegram_bot_token, settings.allowed_user_id, webhook_mode=False
+        settings.telegram_bot_token,
+        settings.allowed_user_id,
+        webhook_mode=False,
+        sesiones=crear_sesiones(engine),
+        zona_horaria=settings.timezone,
+        al_cerrar=cerrar_base_de_datos,
     )
     # drop_pending_updates descarta mensajes viejos; run_polling borra el webhook si había uno.
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)

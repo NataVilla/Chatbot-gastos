@@ -1,0 +1,104 @@
+"""Reglas de los gastos: leer el comando /gasto, dar formato y guardar o consultar en la base."""
+
+import re
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Gasto
+
+MAX_CATEGORIA = 50
+MAX_DESCRIPCION = 200
+# Numeric(12, 2) guarda hasta 9.999.999.999,99
+MONTO_MAXIMO = Decimal("9999999999")
+
+# Pesos enteros: 15000, 15.000, 15,000, $15.000 o 1.250.000.
+# El separador de miles (punto o coma) debe ser el mismo en todo el número.
+_PATRON_MONTO = re.compile(r"^\$?(?:\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*|\d+)$")
+
+
+class GastoInvalido(ValueError):
+    """El texto del comando no tiene el formato esperado. El mensaje se le muestra a la persona."""
+
+
+@dataclass(frozen=True)
+class GastoNuevo:
+    monto: Decimal
+    categoria: str
+    descripcion: str | None
+
+
+def leer_monto(texto: str) -> Decimal:
+    texto = texto.strip()
+    if not _PATRON_MONTO.match(texto):
+        raise GastoInvalido(
+            f"No entendí el monto «{texto}». Escríbelo en pesos enteros, por ejemplo 15000 o 15.000."
+        )
+    monto = Decimal(re.sub(r"[$.,]", "", texto))
+    if monto <= 0:
+        raise GastoInvalido("El monto debe ser mayor que cero.")
+    if monto > MONTO_MAXIMO:
+        raise GastoInvalido("El monto es demasiado grande. ¿Revisas que esté bien escrito?")
+    return monto
+
+
+def leer_gasto(args: list[str]) -> GastoNuevo:
+    """Convierte los argumentos de /gasto en un gasto. Formato: <monto> <categoría> [descripción]."""
+    if not args:
+        raise GastoInvalido("Me faltan los datos del gasto.")
+
+    monto = leer_monto(args[0])
+
+    if len(args) < 2:
+        raise GastoInvalido("Me falta la categoría, por ejemplo comida, transporte o casa.")
+    # En minúscula, para que "Comida" y "comida" queden en la misma categoría.
+    categoria = args[1].lower()
+    if len(categoria) > MAX_CATEGORIA:
+        raise GastoInvalido(f"La categoría puede tener máximo {MAX_CATEGORIA} letras.")
+
+    descripcion = " ".join(args[2:]).strip() or None
+    if descripcion and len(descripcion) > MAX_DESCRIPCION:
+        raise GastoInvalido(f"La descripción puede tener máximo {MAX_DESCRIPCION} caracteres.")
+
+    return GastoNuevo(monto=monto, categoria=categoria, descripcion=descripcion)
+
+
+def formatear_pesos(monto: Decimal) -> str:
+    """15000 -> $15.000 (punto como separador de miles, como se usa en Colombia)."""
+    entero = int(monto)
+    texto = f"${entero:,}".replace(",", ".")
+    centavos = monto - entero
+    if centavos:
+        texto += f",{int(centavos * 100):02d}"
+    return texto
+
+
+def formatear_fecha(fecha: date) -> str:
+    return fecha.strftime("%d/%m/%Y")
+
+
+async def guardar_gasto(session: AsyncSession, telegram_user_id: int, nuevo: GastoNuevo, fecha: date) -> Gasto:
+    gasto = Gasto(
+        telegram_user_id=telegram_user_id,
+        monto=nuevo.monto,
+        categoria=nuevo.categoria,
+        descripcion=nuevo.descripcion,
+        fecha=fecha,
+    )
+    session.add(gasto)
+    await session.commit()
+    return gasto
+
+
+async def ultimos_gastos(session: AsyncSession, telegram_user_id: int, limite: int) -> list[Gasto]:
+    consulta = (
+        select(Gasto)
+        .where(Gasto.telegram_user_id == telegram_user_id)
+        .order_by(Gasto.fecha.desc(), Gasto.id.desc())
+        .limit(limite)
+    )
+    resultado = await session.scalars(consulta)
+    return list(resultado)
