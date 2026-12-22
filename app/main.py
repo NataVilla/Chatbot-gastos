@@ -1,0 +1,74 @@
+"""App FastAPI: recibe los mensajes de Telegram por webhook."""
+
+import hmac
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from telegram import Update
+from telegram.ext import Application
+
+from app.bot import build_application
+from app.config import WEBHOOK_PATH, Settings, get_settings
+
+logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
+# httpx registra cada URL, y la URL de Telegram lleva el token: lo silenciamos.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
+
+
+def create_app(settings: Settings | None = None, telegram_app: Application | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    telegram_app = telegram_app or build_application(
+        settings.telegram_bot_token, settings.allowed_user_id, webhook_mode=True
+    )
+
+    if not settings.webhook_secret:
+        logger.warning("WEBHOOK_SECRET está vacío: cualquiera que conozca la URL podría enviar updates.")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        await telegram_app.initialize()
+        if settings.full_webhook_url:
+            await telegram_app.bot.set_webhook(
+                url=settings.full_webhook_url,
+                secret_token=settings.webhook_secret,
+                allowed_updates=Update.ALL_TYPES,
+            )
+            logger.info("Webhook registrado en %s", settings.full_webhook_url)
+        else:
+            logger.warning("WEBHOOK_URL está vacío: Telegram no sabrá a dónde enviar los mensajes.")
+        await telegram_app.start()
+        yield
+        await telegram_app.stop()
+        await telegram_app.shutdown()
+
+    app = FastAPI(title="Chatbot de gastos", lifespan=lifespan)
+
+    @app.get("/health")
+    async def health() -> dict:
+        return {"status": "ok"}
+
+    @app.post(WEBHOOK_PATH)
+    async def telegram_webhook(
+        request: Request,
+        x_telegram_bot_api_secret_token: str | None = Header(default=None),
+    ) -> dict:
+        if settings.webhook_secret and not hmac.compare_digest(
+            x_telegram_bot_api_secret_token or "", settings.webhook_secret
+        ):
+            raise HTTPException(status_code=403, detail="Secreto inválido")
+
+        data = await request.json()
+        update = Update.de_json(data, telegram_app.bot)
+        await telegram_app.process_update(update)
+        return {"ok": True}
+
+    return app
+
+
+def __getattr__(name: str):
+    # Permite `uvicorn app.main:app` sin construir la app al importar el módulo en los tests.
+    if name == "app":
+        return create_app()
+    raise AttributeError(name)
