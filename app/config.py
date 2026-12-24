@@ -2,8 +2,10 @@
 
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.interprete import ESFUERZO_POR_DEFECTO, ESFUERZOS
 
 WEBHOOK_PATH = "/webhook/telegram"
 
@@ -34,7 +36,39 @@ class DatabaseSettings(BaseSettings):
         return normalizar_database_url(value.strip())
 
 
-class Settings(DatabaseSettings):
+class ClaudeSettings(BaseSettings):
+    """Lo que necesita la API de Claude para entender gastos escritos como se habla.
+    El script de evaluación usa solo esta clase, así no necesita Telegram ni la base."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # SecretStr evita que la clave aparezca si se imprime la configuración.
+    anthropic_api_key: SecretStr | None = None
+    # Nombre del modelo, por ejemplo claude-haiku-5-5 o claude-sonnet-5-6.
+    claude_model: str | None = None
+    claude_effort: str = ESFUERZO_POR_DEFECTO
+
+    @field_validator("anthropic_api_key", "claude_model", mode="before")
+    @classmethod
+    def vacio_es_none_claude(cls, value):
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("claude_effort", mode="before")
+    @classmethod
+    def esfuerzo_valido(cls, value):
+        value = (value or ESFUERZO_POR_DEFECTO).strip().lower()
+        if value not in ESFUERZOS:
+            raise ValueError(f"CLAUDE_EFFORT debe ser uno de: {', '.join(ESFUERZOS)}")
+        return value
+
+    @property
+    def clave_claude(self) -> str | None:
+        return self.anthropic_api_key.get_secret_value() if self.anthropic_api_key else None
+
+
+class Settings(DatabaseSettings, ClaudeSettings):
     telegram_bot_token: str
     allowed_user_id: int | None = None
     webhook_url: str | None = None

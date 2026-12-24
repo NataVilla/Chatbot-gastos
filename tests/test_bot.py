@@ -48,9 +48,14 @@ async def test_texto_libre_recuerda_el_menu():
     update = MagicMock()
     update.message.text = "almuerzo 15000"
     update.message.reply_text = AsyncMock()
-    await texto_libre(update, MagicMock())
+    context = MagicMock()
+    context.user_data = {}
+    context.bot_data = {"interprete": None}
+    await texto_libre(update, context)
     texto = update.message.reply_text.await_args.args[0]
     assert texto.startswith("No entendí ese mensaje")
+    # Sin clave ni modelo, el bot explica qué falta para escribir gastos como se habla.
+    assert "ANTHROPIC_API_KEY" in texto
     assert update.message.reply_text.await_args.kwargs["reply_markup"] is MENU
 
 

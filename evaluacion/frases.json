@@ -1,0 +1,221 @@
+{
+  "_instrucciones": [
+    "Frases de prueba para medir qué tan bien entiende cada modelo. Cámbialas por frases como las escribirías tú.",
+    "fecha_de_referencia es el día que se toma como 'hoy'; las fechas esperadas se calculan desde ese día.",
+    "categorias es la lista que verá el modelo. Ponla igual a tus categorías del bot.",
+    "En cada frase: es_gasto (true o false), monto en pesos sin puntos, categoria (una de la lista, o null si ninguna encaja) y fecha (AAAA-MM-DD).",
+    "Si es_gasto es false, no hace falta poner monto, categoria ni fecha."
+  ],
+  "fecha_de_referencia": "2026-12-24",
+  "categorias": [
+    "Desayuno",
+    "Almuerzo",
+    "Cena",
+    "Antojo",
+    "Transporte",
+    "Mercado"
+  ],
+  "frases": [
+    {
+      "frase": "gasté 20 mil en el bus",
+      "es_gasto": true,
+      "monto": 20000,
+      "categoria": "Transporte",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "ayer mercado 85.500",
+      "es_gasto": true,
+      "monto": 85500,
+      "categoria": "Mercado",
+      "fecha": "2026-12-23"
+    },
+    {
+      "frase": "almuerzo 18.500",
+      "es_gasto": true,
+      "monto": 18500,
+      "categoria": "Almuerzo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "dos lucas de tinto",
+      "es_gasto": true,
+      "monto": 2000,
+      "categoria": "Antojo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "20 barras en el taxi",
+      "es_gasto": true,
+      "monto": 20000,
+      "categoria": "Transporte",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "desayuno en la panadería 9 mil",
+      "es_gasto": true,
+      "monto": 9000,
+      "categoria": "Desayuno",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "antier cena con Ana 64.000",
+      "es_gasto": true,
+      "monto": 64000,
+      "categoria": "Cena",
+      "fecha": "2026-12-22"
+    },
+    {
+      "frase": "un helado de 7k",
+      "es_gasto": true,
+      "monto": 7000,
+      "categoria": "Antojo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "pagué 1.250.000 del arriendo",
+      "es_gasto": true,
+      "monto": 1250000,
+      "categoria": null,
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "el lunes uber 14.300",
+      "es_gasto": true,
+      "monto": 14300,
+      "categoria": "Transporte",
+      "fecha": "2026-12-21"
+    },
+    {
+      "frase": "compré pan y leche por 12 mil",
+      "es_gasto": true,
+      "monto": 12000,
+      "categoria": "Mercado",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "medio palo en el mercado del mes",
+      "es_gasto": true,
+      "monto": 500000,
+      "categoria": "Mercado",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "me tomé una cerveza de 8 mil",
+      "es_gasto": true,
+      "monto": 8000,
+      "categoria": "Antojo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "almorcé corrientazo 15 mil",
+      "es_gasto": true,
+      "monto": 15000,
+      "categoria": "Almuerzo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "recargué la cívica con 50 mil",
+      "es_gasto": true,
+      "monto": 50000,
+      "categoria": "Transporte",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "el 20 compré en la droguería 35.900",
+      "es_gasto": true,
+      "monto": 35900,
+      "categoria": null,
+      "fecha": "2026-12-20"
+    },
+    {
+      "frase": "hola",
+      "es_gasto": false
+    },
+    {
+      "frase": "me pagaron la quincena",
+      "es_gasto": false
+    },
+    {
+      "frase": "¿cuánto llevo gastado este mes?",
+      "es_gasto": false
+    },
+    {
+      "frase": "cena 32 mil ayer",
+      "es_gasto": true,
+      "monto": 32000,
+      "categoria": "Cena",
+      "fecha": "2026-12-23"
+    },
+    {
+      "frase": "gasolina 60.000",
+      "es_gasto": true,
+      "monto": 60000,
+      "categoria": "Transporte",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "papitas y gaseosa 6.500",
+      "es_gasto": true,
+      "monto": 6500,
+      "categoria": "Antojo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "domicilio de hamburguesa para la cena 38 mil",
+      "es_gasto": true,
+      "monto": 38000,
+      "categoria": "Cena",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "metro 3.550",
+      "es_gasto": true,
+      "monto": 3550,
+      "categoria": "Transporte",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "una luca en un chicle",
+      "es_gasto": true,
+      "monto": 1000,
+      "categoria": "Antojo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "pagué el internet, 99.900",
+      "es_gasto": true,
+      "monto": 99900,
+      "categoria": null,
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "el sábado mercado en el D1 por 127.350",
+      "es_gasto": true,
+      "monto": 127350,
+      "categoria": "Mercado",
+      "fecha": "2026-12-19"
+    },
+    {
+      "frase": "empanada de 3 mil a media mañana",
+      "es_gasto": true,
+      "monto": 3000,
+      "categoria": "Antojo",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "desayuné calentado, me costó once mil",
+      "es_gasto": true,
+      "monto": 11000,
+      "categoria": "Desayuno",
+      "fecha": "2026-12-24"
+    },
+    {
+      "frase": "regalo del amigo secreto 50 mil",
+      "es_gasto": true,
+      "monto": 50000,
+      "categoria": null,
+      "fecha": "2026-12-24"
+    }
+  ]
+}

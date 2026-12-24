@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY alembic.ini .
 COPY migrations ./migrations
+COPY evaluacion ./evaluacion
 
 # Usuario sin privilegios para correr la app
 RUN useradd --create-home bot

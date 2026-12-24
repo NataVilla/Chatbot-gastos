@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from telegram import Update
 
+from app import __version__
 from app.config import WEBHOOK_PATH
 from app.main import create_app
 from tests.conftest import DUENO_ID, mensaje
@@ -8,7 +9,7 @@ from tests.conftest import DUENO_ID, mensaje
 
 def test_health(settings, fake_telegram_app):
     with TestClient(create_app(settings, fake_telegram_app)) as client:
-        assert client.get("/health").json() == {"status": "ok", "version": "2.0.0"}
+        assert client.get("/health").json() == {"status": "ok", "version": __version__}
     fake_telegram_app.initialize.assert_awaited_once()
     fake_telegram_app.shutdown.assert_awaited_once()
 

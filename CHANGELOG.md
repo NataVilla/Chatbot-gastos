@@ -2,6 +2,22 @@
 
 Todos los cambios importantes del proyecto. El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y las versiones siguen [versionado semántico](https://semver.org/lang/es/).
 
+## 2.1.0 - 2026-12-24
+
+### Agregado
+
+- Gastos escritos en lenguaje natural con la API de Claude: «gasté 20 mil en el bus», «ayer mercado 85.500», «dos lucas de tinto». Entiende expresiones colombianas de dinero y fechas como «ayer», «antier», «el lunes» o «el 20».
+- Confirmación con botones antes de guardar: Guardar, Cambiar categoría, Cambiar monto y Cancelar. Si ninguna categoría encaja, el bot pide elegirla y ofrece crear la que Claude propone.
+- Salida estructurada con Pydantic: la categoría solo puede ser una de la tabla `categorias`.
+- Variables `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` y `CLAUDE_EFFORT`. Sin clave o sin modelo, el bot funciona como antes.
+- Mensajes claros cuando la API falla (clave inválida, modelo que no existe, sin saldo, límite de gasto, sin conexión).
+- Script `python -m app.evaluar_modelos` y 30 frases de prueba en `evaluacion/frases.json` para comparar modelos por aciertos, tiempo y costo.
+- `/cancelar` también descarta un gasto escrito que falta confirmar.
+
+### Cambiado
+
+- Con la API configurada, los mensajes que no son del menú se interpretan como gastos en lugar de recibir la ayuda.
+
 ## 2.0.0 - 2026-12-24
 
 ### Agregado

@@ -2,7 +2,9 @@
 
 Bot de Telegram para registrar y consultar mis gastos del día a día. Proyecto de portafolio construido por entregas.
 
-**Versión 2.0 (esta):** menú con botones en Telegram. Se registra un gasto tocando botones, sin escribir comandos, y cada gasto va a una categoría de una lista guardada en la base (Desayuno, Almuerzo, Cena, Antojo y las que se creen). Así los totales y las gráficas no se parten por cómo se escribió cada categoría.
+**Versión 2.1 (esta):** le escribes el gasto como lo dirías («gasté 20 mil en el bus», «ayer mercado 85.500», «dos lucas de tinto») y la API de Claude lo entiende: monto, categoría de tu lista, descripción y fecha. Antes de guardar, el bot muestra lo que entendió y tú confirmas con un botón. Nada se guarda sin tu toque.
+
+**Versión 2.0:** menú con botones en Telegram. Se registra un gasto tocando botones, sin escribir comandos, y cada gasto va a una categoría de una lista guardada en la base (Desayuno, Almuerzo, Cena, Antojo y las que se creen). Así los totales y las gráficas no se parten por cómo se escribió cada categoría.
 
 **Versión 1.0:** el bot recibe mensajes por webhook en una app FastAPI, corre en Docker, responde solo a mi cuenta de Telegram y guarda gastos en PostgreSQL con `/gasto` y `/ultimos`.
 
@@ -13,6 +15,7 @@ Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
 - Python 3.12, FastAPI y Uvicorn
 - python-telegram-bot 22 (webhook en producción, polling en desarrollo)
 - PostgreSQL 17, SQLAlchemy 2 (asíncrono, con asyncpg) y Alembic para las migraciones
+- API de Claude (SDK oficial `anthropic` para Python) con salida estructurada validada con Pydantic
 - pydantic-settings para la configuración
 - Docker y docker-compose
 - pytest
@@ -28,6 +31,7 @@ Telegram ──POST /webhook/telegram──▶ FastAPI ──▶ python-telegram
 - Al arrancar, la app registra el webhook en Telegram usando `WEBHOOK_URL`.
 - Los mensajes y comandos de cualquier otra cuenta se ignoran. El comando `/miid` responde a cualquiera con su propio ID, para configurar el bot por primera vez.
 - `GET /health` sirve para revisar que la app está viva.
+- Un mensaje escrito que no es del menú ni un comando va a la API de Claude, que devuelve los datos del gasto en un formato fijo. El bot los muestra con botones y solo guarda cuando tocas «Guardar».
 
 ## Cómo se usa
 
@@ -55,6 +59,31 @@ Bot:  Listo, guardé $15.000 en Almuerzo (con Ana) con fecha 24/12/2026.
 
 En cualquier paso puedes tocar **Cancelar** o escribir `/cancelar`, y no se guarda nada.
 
+### Escribir el gasto como lo dirías
+
+Si configuraste la API de Claude (ver [Configurar la API de Claude](#configurar-la-api-de-claude)), también puedes escribir el gasto en una frase:
+
+```
+Tú:   ayer mercado 85.500
+Bot:  Entendí esto:
+      • Monto: $85.500
+      • Categoría: Mercado
+      • Fecha: ayer, 23/12/2026
+      ¿Lo guardo?
+      [Guardar]
+      [Cambiar categoría] [Cambiar monto]
+      [Cancelar]
+Tú:   (tocas Guardar)
+Bot:  Listo, guardé $85.500 en Mercado con fecha 23/12/2026.
+```
+
+- Entiende expresiones de dinero colombianas: `20 mil`, `dos lucas`, `20 barras`, `15k`, `medio palo`, `85.500` y `1.250.000`.
+- Entiende fechas como `ayer`, `antier`, `el lunes` o `el 20`. Sin fecha, usa la de hoy. Nunca pone una fecha futura.
+- La categoría solo puede ser una de tu lista. Si ninguna encaja, el bot te pide elegirla y, si Claude propuso una nueva (por ejemplo «Transporte»), te ofrece el botón **Crear «Transporte»**.
+- **Cambiar monto** te deja escribir el número correcto; ese número ya no pasa por Claude.
+- Si el mensaje no es un gasto (por ejemplo «hola»), el bot lo dice y no guarda nada.
+- Si la API falla (sin internet, clave mala, sin saldo), el bot explica qué pasó en palabras sencillas y el resto del bot sigue funcionando.
+
 ### Categorías
 
 - El bot arranca con cuatro categorías fijas: **Desayuno, Almuerzo, Cena y Antojo**.
@@ -72,7 +101,7 @@ Los botones son la forma principal de uso. Los comandos siguen funcionando para 
 | `/start` o `/menu` | Muestra el menú con botones. |
 | `/gasto <monto> <categoría> [descripción]` | Guarda un gasto con la fecha de hoy, en una categoría que ya exista. |
 | `/ultimos [cantidad]` | Lista tus gastos más recientes (10 si no dices cuántos, máximo 50) y su total. |
-| `/cancelar` | Cancela el registro que está a medias. |
+| `/cancelar` | Cancela el registro que está a medias o el gasto escrito que falta confirmar. |
 | `/miid` | Te dice tu ID de Telegram. |
 
 Ejemplos:
@@ -105,6 +134,12 @@ Reglas del formato:
 - **SQLAlchemy asíncrono con asyncpg.** python-telegram-bot y FastAPI son asíncronos, así que la base también lo es para no bloquear el bot mientras espera a PostgreSQL. asyncpg funciona igual en Linux y en Windows.
 - **Restricción `monto > 0` en la tabla**, además de la validación del bot, para que la base nunca guarde montos inválidos.
 - **Índice por usuario y fecha**, porque la consulta más común es "mis gastos más recientes".
+- **Claude solo lee, nunca guarda.** La API devuelve los datos y el bot los muestra con botones. Un error del modelo se corrige con un toque y nunca llega a la base sin confirmación.
+- **Salida estructurada con Pydantic.** El SDK de Anthropic convierte un modelo de Pydantic en un esquema JSON (`messages.parse`), y la API obliga a que la respuesta lo cumpla. La categoría es una lista cerrada (`enum`) armada con las categorías de la base en cada mensaje, así el modelo no puede inventar una.
+- **Se revisa la razón de parada.** Solo se usa la respuesta si `stop_reason` es `end_turn`. Una negativa, una respuesta cortada o una que no cumplió el formato se descartan.
+- **Modelo configurable.** El nombre del modelo va en `CLAUDE_MODEL`, así se cambia de Haiku a Sonnet sin tocar código. Con esfuerzo bajo (`CLAUDE_EFFORT=low`) el modelo piensa menos: responde más rápido y cuesta menos.
+- **Errores por tipo, no por texto.** Los errores de la API se distinguen por su clase (clave inválida, modelo inexistente, sin saldo, límite, sin conexión) y cada uno tiene su mensaje. El texto del error de la API nunca se le muestra a la persona.
+- **Botones con token.** Cada mensaje «Entendí esto» lleva un código corto en sus botones. Si escribes otro gasto antes de confirmar el primero, los botones viejos ya no hacen nada.
 - **Migraciones con un comando, no al arrancar.** Así se ve claro cuándo cambia la base. En Railway (entrega 5) se puede correr el mismo comando antes de cada despliegue.
 
 ## Configuración
@@ -127,10 +162,40 @@ Reglas del formato:
    | `POSTGRES_HOST_PORT` | Puerto de tu computador para ver la base (por defecto `5432`). Si ya está ocupado, usa `5433`. |
    | `DATABASE_URL` | Conexión a la base. Con Docker no hace falta tocarla: docker-compose la arma con los valores de arriba. Solo se usa si corres el bot sin Docker. |
    | `TIMEZONE` | Zona horaria para la fecha de cada gasto. Por defecto `America/Bogota`. |
+   | `ANTHROPIC_API_KEY` | Clave de la API de Claude (ver abajo). Vacía: el bot funciona igual, sin entender frases. |
+   | `CLAUDE_MODEL` | Modelo que lee las frases, por ejemplo `claude-haiku-5-5` o `claude-sonnet-5-6`. |
+   | `CLAUDE_EFFORT` | Cuánto piensa el modelo: `low` (por defecto), `medium` o `high`. |
 
    El `.env` está en `.gitignore`: nunca se sube al repositorio.
 
 3. **Conseguir tu ID:** con `ALLOWED_USER_ID` vacío, corre el bot en modo polling (siguiente sección), escríbele `/miid` en Telegram, copia el número que te responde en `ALLOWED_USER_ID` y reinicia el bot.
+
+## Configurar la API de Claude
+
+La API cobra por mensaje, según los tokens (pedacitos de texto) que lee y escribe. Con saldo prepagado y la recarga automática apagada, no puede gastar más de lo que cargaste.
+
+1. Crea una cuenta en la [Consola de Claude](https://platform.claude.com/). Es una cuenta aparte de claude.ai.
+2. En **Billing** (`platform.claude.com/spending/billing`) toca **Buy credits** y carga poco saldo (el mínimo es USD 5). Revisa que diga **Set up auto-reload**: eso significa que la recarga automática está apagada. Si dice **Manage auto-reload**, ábrelo y toca **Turn off**.
+3. Opcional: en **Spend limits** (`platform.claude.com/spending/spend-limits`) toca **Set limit** junto a **Monthly spend limit** y pon un tope mensual.
+4. En **API keys** (`platform.claude.com/keys/api-keys`) toca **Create key**, ponle un nombre y cópiala. La Consola la muestra una sola vez.
+5. Pégala en `ANTHROPIC_API_KEY` dentro de tu `.env` y elige el modelo en `CLAUDE_MODEL`. Reinicia el bot. En los logs verás `Gastos en lenguaje natural activos con el modelo …`.
+
+Para cortar el gasto en cualquier momento, toca **Disable** junto a la clave en **API keys** (se puede volver a activar) o **Delete** (permanente). El bot sigue funcionando con los botones.
+
+La clave va solo en el `.env`, que está en `.gitignore`. Nunca la pongas en el código ni en GitHub.
+
+### Comparar modelos con frases de prueba
+
+`evaluacion/frases.json` tiene 30 frases con la respuesta correcta (monto, categoría y fecha). Cámbialas por frases como las escribirías tú y pon tus categorías en la lista. Luego:
+
+```bash
+docker compose build
+docker compose run --rm bot python -m app.evaluar_modelos claude-haiku-5-5 claude-sonnet-5-6
+```
+
+Antes de empezar, el script muestra cuánto costaría más o menos y pregunta si sigue. Al final muestra, por modelo, cuántas frases acertó completas, los aciertos de monto, categoría y fecha, el tiempo promedio, los tokens y su costo, y las frases que falló.
+
+Cada frase es una llamada real a la API y se descuenta de tu saldo. Con los precios del 24/12/2026 (Haiku 5.5: USD 0,10 y 0,50 por millón de tokens de entrada y salida; Sonnet 5.6: USD 2 y 10), las 30 frases con los dos modelos cuestan alrededor de USD 0,15.
 
 ## Correrlo en desarrollo (polling, sin dominio)
 
@@ -220,7 +285,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Las pruebas no usan la red ni un token real. Revisan el webhook, el filtro por usuario, el registro completo con botones (pasando por la `Application` real de python-telegram-bot), la creación de categorías y las sugerencias por ortografía, `/gasto` y `/ultimos`, que las migraciones suban, bajen y coincidan con los modelos, que la migración `0002` no pierda gastos, y que cada persona vea solo sus gastos.
+Las pruebas no usan la red, ni un token real de Telegram, ni la API de Claude: un intérprete falso reemplaza a Claude. Revisan el formato que se le pide a Claude, la revisión de su respuesta, el mensaje de cada error de la API, la confirmación con botones (guardar, cambiar categoría o monto, crear la categoría sugerida, cancelar y botones viejos), el script de evaluación,  el webhook, el filtro por usuario, el registro completo con botones (pasando por la `Application` real de python-telegram-bot), la creación de categorías y las sugerencias por ortografía, `/gasto` y `/ultimos`, que las migraciones suban, bajen y coincidan con los modelos, que la migración `0002` no pierda gastos, y que cada persona vea solo sus gastos.
 
 Por defecto usan SQLite en un archivo temporal, así que no necesitas PostgreSQL para correrlas. Para probarlas contra PostgreSQL, crea una base vacía solo para pruebas y define `TEST_DATABASE_URL`:
 
@@ -237,10 +302,13 @@ app/
   models.py      # Tablas de categorías y gastos (SQLAlchemy)
   categorias.py  # Nombres, comparación sin tildes, sugerencias y consultas de categorías
   gastos.py      # Lectura del monto y del comando, formato de pesos y consultas de gastos
+  interprete.py  # Lectura de gastos en lenguaje natural con la API de Claude
+  evaluar_modelos.py  # Compara modelos de Claude con las frases de prueba
   bot.py         # Menú con botones, registro paso a paso, comandos y filtro por usuario
   main.py        # App FastAPI y endpoint del webhook
   polling.py     # Modo de desarrollo sin webhook
 migrations/    # Migraciones de Alembic
+evaluacion/    # Frases de prueba para comparar modelos
 tests/         # Pruebas con pytest
 alembic.ini
 Dockerfile
@@ -251,6 +319,5 @@ CHANGELOG.md
 
 ## Próximas entregas
 
-3. Entender mensajes en lenguaje natural con la API de Claude, eligiendo entre las mismas categorías.
 4. Consultas y gráficas con matplotlib.
 5. CI con GitHub Actions y despliegue en Railway.
