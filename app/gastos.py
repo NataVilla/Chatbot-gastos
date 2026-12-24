@@ -1,4 +1,4 @@
-"""Reglas de los gastos: leer el comando /gasto, dar formato y guardar o consultar en la base."""
+"""Reglas de los gastos: leer el comando /gasto y los montos, dar formato y guardar o consultar en la base."""
 
 import re
 from dataclasses import dataclass
@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Gasto
+from app.models import Categoria, Gasto
 
 MAX_CATEGORIA = 50
 MAX_DESCRIPCION = 200
@@ -26,6 +26,9 @@ class GastoInvalido(ValueError):
 
 @dataclass(frozen=True)
 class GastoNuevo:
+    """Lo que se lee del comando /gasto. La categoría todavía es texto: el bot la busca
+    entre las categorías guardadas antes de guardar el gasto."""
+
     monto: Decimal
     categoria: str
     descripcion: str | None
@@ -53,17 +56,21 @@ def leer_gasto(args: list[str]) -> GastoNuevo:
     monto = leer_monto(args[0])
 
     if len(args) < 2:
-        raise GastoInvalido("Me falta la categoría, por ejemplo comida, transporte o casa.")
-    # En minúscula, para que "Comida" y "comida" queden en la misma categoría.
-    categoria = args[1].lower()
+        raise GastoInvalido("Me falta la categoría, por ejemplo almuerzo o antojo.")
+    categoria = args[1]
     if len(categoria) > MAX_CATEGORIA:
         raise GastoInvalido(f"La categoría puede tener máximo {MAX_CATEGORIA} letras.")
 
-    descripcion = " ".join(args[2:]).strip() or None
-    if descripcion and len(descripcion) > MAX_DESCRIPCION:
-        raise GastoInvalido(f"La descripción puede tener máximo {MAX_DESCRIPCION} caracteres.")
+    descripcion = leer_descripcion(" ".join(args[2:]))
 
     return GastoNuevo(monto=monto, categoria=categoria, descripcion=descripcion)
+
+
+def leer_descripcion(texto: str) -> str | None:
+    descripcion = " ".join(texto.split()) or None
+    if descripcion and len(descripcion) > MAX_DESCRIPCION:
+        raise GastoInvalido(f"La descripción puede tener máximo {MAX_DESCRIPCION} caracteres.")
+    return descripcion
 
 
 def formatear_pesos(monto: Decimal) -> str:
@@ -80,12 +87,19 @@ def formatear_fecha(fecha: date) -> str:
     return fecha.strftime("%d/%m/%Y")
 
 
-async def guardar_gasto(session: AsyncSession, telegram_user_id: int, nuevo: GastoNuevo, fecha: date) -> Gasto:
+async def guardar_gasto(
+    session: AsyncSession,
+    telegram_user_id: int,
+    monto: Decimal,
+    categoria: Categoria,
+    descripcion: str | None,
+    fecha: date,
+) -> Gasto:
     gasto = Gasto(
         telegram_user_id=telegram_user_id,
-        monto=nuevo.monto,
-        categoria=nuevo.categoria,
-        descripcion=nuevo.descripcion,
+        monto=monto,
+        categoria=categoria,
+        descripcion=descripcion,
         fecha=fecha,
     )
     session.add(gasto)

@@ -8,6 +8,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from telegram import Update
 from telegram.ext import Application
 
+from app import __version__
 from app.bot import build_application
 from app.config import WEBHOOK_PATH, Settings, get_settings
 from app.db import crear_engine, crear_sesiones
@@ -53,11 +54,11 @@ def create_app(settings: Settings | None = None, telegram_app: Application | Non
         if engine is not None:
             await engine.dispose()
 
-    app = FastAPI(title="Chatbot de gastos", lifespan=lifespan)
+    app = FastAPI(title="Chatbot de gastos", version=__version__, lifespan=lifespan)
 
     @app.get("/health")
     async def health() -> dict:
-        return {"status": "ok"}
+        return {"status": "ok", "version": __version__}
 
     @app.post(WEBHOOK_PATH)
     async def telegram_webhook(

@@ -3,8 +3,21 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Index, MetaData, Numeric, String, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    MetaData,
+    Numeric,
+    String,
+    false,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # Nombres predecibles para índices y restricciones: así Alembic genera
 # migraciones iguales en cualquier base de datos.
@@ -23,6 +36,26 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=CONVENCION_DE_NOMBRES)
 
 
+class Categoria(Base):
+    """Las categorías de gasto. Los gastos solo pueden usar una categoría de esta tabla,
+    así los totales y las gráficas no se parten por cómo se escribió cada nombre."""
+
+    __tablename__ = "categorias"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Nombre como se muestra, con sus tildes y la primera letra en mayúscula: "Almuerzo".
+    nombre: Mapped[str] = mapped_column(String(50))
+    # Clave para comparar: minúsculas, sin tildes ni espacios de más ("almuerzo").
+    # Es única, así no pueden existir "Almuerzo" y "almuérzo" a la vez.
+    nombre_normalizado: Mapped[str] = mapped_column(String(50), unique=True)
+    # True para las categorías con las que arranca el bot (Desayuno, Almuerzo, Cena, Antojo).
+    fija: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    creada_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    def __repr__(self) -> str:
+        return f"Categoria(id={self.id}, nombre={self.nombre!r})"
+
+
 class Gasto(Base):
     __tablename__ = "gastos"
     __table_args__ = (
@@ -37,7 +70,9 @@ class Gasto(Base):
     # Numeric (decimal exacto), nunca float: el dinero no debe tener errores de redondeo.
     monto: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     moneda: Mapped[str] = mapped_column(String(3), default=MONEDA_POR_DEFECTO, server_default=MONEDA_POR_DEFECTO)
-    categoria: Mapped[str] = mapped_column(String(50))
+    categoria_id: Mapped[int] = mapped_column(ForeignKey("categorias.id", ondelete="RESTRICT"), index=True)
+    # lazy="joined" trae la categoría en la misma consulta del gasto.
+    categoria: Mapped[Categoria] = relationship(lazy="joined")
     descripcion: Mapped[str | None] = mapped_column(String(200))
     # Día en que se hizo el gasto (según la zona horaria configurada).
     fecha: Mapped[date] = mapped_column(Date)
@@ -45,4 +80,4 @@ class Gasto(Base):
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     def __repr__(self) -> str:
-        return f"Gasto(id={self.id}, monto={self.monto}, categoria={self.categoria!r}, fecha={self.fecha})"
+        return f"Gasto(id={self.id}, monto={self.monto}, categoria_id={self.categoria_id}, fecha={self.fecha})"

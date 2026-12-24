@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from telegram import Bot
 
+from app.categorias import sembrar_categorias_fijas
 from app.config import Settings
 from app.db import crear_engine, crear_sesiones
 from app.models import Base
@@ -26,7 +27,7 @@ def settings() -> Settings:
 
 @pytest.fixture
 async def sesiones(tmp_path):
-    """Una base de datos vacía para cada prueba.
+    """Una base de datos nueva para cada prueba, con las cuatro categorías fijas.
 
     Por defecto es SQLite en un archivo temporal (no necesita nada instalado).
     Para probar contra PostgreSQL define TEST_DATABASE_URL, por ejemplo:
@@ -37,7 +38,10 @@ async def sesiones(tmp_path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
-    yield crear_sesiones(engine)
+    sesiones = crear_sesiones(engine)
+    async with sesiones() as session:
+        await sembrar_categorias_fijas(session)
+    yield sesiones
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
     await engine.dispose()
@@ -68,5 +72,25 @@ def mensaje(user_id: int, texto: str, update_id: int = 1) -> dict:
                 if texto.startswith("/")
                 else {}
             ),
+        },
+    }
+
+
+def boton(user_id: int, data: str, update_id: int = 2) -> dict:
+    """Un update de Telegram cuando alguien toca un botón del mensaje del bot."""
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": "77",
+            "chat_instance": "1",
+            "from": {"id": user_id, "is_bot": False, "first_name": "Prueba"},
+            "data": data,
+            "message": {
+                "message_id": 11,
+                "date": 1766400000,
+                "chat": {"id": user_id, "type": "private"},
+                "from": {"id": 999, "is_bot": True, "first_name": "Gastos"},
+                "text": "¿En qué categoría va $15.000?",
+            },
         },
     }

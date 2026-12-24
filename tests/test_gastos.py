@@ -8,10 +8,12 @@ from app.gastos import (
     formatear_fecha,
     formatear_pesos,
     guardar_gasto,
+    leer_descripcion,
     leer_gasto,
     leer_monto,
     ultimos_gastos,
 )
+from app.categorias import buscar_por_nombre
 from tests.conftest import DUENO_ID, OTRO_ID
 
 
@@ -47,14 +49,20 @@ def test_rechaza_monto_gigante():
 
 
 def test_lee_gasto_completo():
-    gasto = leer_gasto(["15.000", "Comida", "almuerzo", "con", "Ana"])
+    gasto = leer_gasto(["15.000", "Almuerzo", "con", "Ana"])
     assert gasto.monto == Decimal(15000)
-    assert gasto.categoria == "comida"
-    assert gasto.descripcion == "almuerzo con Ana"
+    # Queda tal cual: el bot la busca después entre las categorías guardadas.
+    assert gasto.categoria == "Almuerzo"
+    assert gasto.descripcion == "con Ana"
 
 
 def test_descripcion_es_opcional():
-    assert leer_gasto(["2950", "transporte"]).descripcion is None
+    assert leer_gasto(["2950", "antojo"]).descripcion is None
+
+
+def test_descripcion_sin_espacios_de_mas():
+    assert leer_descripcion("  con   Ana ") == "con Ana"
+    assert leer_descripcion("   ") is None
 
 
 def test_sin_datos():
@@ -74,7 +82,7 @@ def test_categoria_muy_larga():
 
 def test_descripcion_muy_larga():
     with pytest.raises(GastoInvalido, match="máximo 200"):
-        leer_gasto(["15000", "comida", "x" * 201])
+        leer_gasto(["15000", "cena", "x" * 201])
 
 
 def test_formatear_pesos():
@@ -90,16 +98,19 @@ def test_formatear_fecha():
 
 async def test_guarda_y_lista_gastos(sesiones):
     async with sesiones() as session:
-        await guardar_gasto(session, DUENO_ID, leer_gasto(["10000", "comida"]), date(2026, 12, 20))
-        await guardar_gasto(session, DUENO_ID, leer_gasto(["5000", "transporte", "bus"]), date(2026, 12, 22))
-        await guardar_gasto(session, DUENO_ID, leer_gasto(["7000", "casa"]), date(2026, 12, 22))
-        await guardar_gasto(session, OTRO_ID, leer_gasto(["99000", "otro"]), date(2026, 12, 22))
+        desayuno = await buscar_por_nombre(session, "Desayuno")
+        cena = await buscar_por_nombre(session, "Cena")
+        antojo = await buscar_por_nombre(session, "Antojo")
+        await guardar_gasto(session, DUENO_ID, Decimal(10000), desayuno, None, date(2026, 12, 20))
+        await guardar_gasto(session, DUENO_ID, Decimal(5000), cena, "bus", date(2026, 12, 22))
+        await guardar_gasto(session, DUENO_ID, Decimal(7000), antojo, None, date(2026, 12, 22))
+        await guardar_gasto(session, OTRO_ID, Decimal(99000), cena, None, date(2026, 12, 22))
 
     async with sesiones() as session:
         gastos = await ultimos_gastos(session, DUENO_ID, limite=10)
 
     # Más reciente primero; en el mismo día, el último que se guardó.
-    assert [g.categoria for g in gastos] == ["casa", "transporte", "comida"]
+    assert [g.categoria.nombre for g in gastos] == ["Antojo", "Cena", "Desayuno"]
     assert gastos[1].monto == Decimal(5000)
     assert gastos[1].descripcion == "bus"
     assert all(g.moneda == "COP" for g in gastos)
@@ -108,7 +119,8 @@ async def test_guarda_y_lista_gastos(sesiones):
 
 async def test_respeta_el_limite(sesiones):
     async with sesiones() as session:
+        cena = await buscar_por_nombre(session, "Cena")
         for i in range(5):
-            await guardar_gasto(session, DUENO_ID, leer_gasto([str(1000 + i), "comida"]), date(2026, 12, 22))
+            await guardar_gasto(session, DUENO_ID, Decimal(1000 + i), cena, None, date(2026, 12, 22))
         gastos = await ultimos_gastos(session, DUENO_ID, limite=2)
     assert [g.monto for g in gastos] == [Decimal(1004), Decimal(1003)]

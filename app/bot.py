@@ -1,39 +1,132 @@
-"""Lógica del bot de Telegram: handlers y construcción de la aplicación."""
+"""Lógica del bot de Telegram: menú con botones, registro de gastos paso a paso y comandos."""
 
 import logging
+import warnings
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    ConversationHandler,
+    MessageHandler,
+    filters,
+)
+from telegram.warnings import PTBUserWarning
 
+from app.categorias import (
+    NombreInvalido,
+    buscar_parecida,
+    buscar_por_nombre,
+    crear_categoria,
+    listar_categorias,
+    obtener_categoria,
+    validar_nombre,
+)
 from app.gastos import (
     GastoInvalido,
     formatear_fecha,
     formatear_pesos,
     guardar_gasto,
+    leer_descripcion,
     leer_gasto,
+    leer_monto,
     ultimos_gastos,
 )
+from app.models import Categoria, Gasto
 
 logger = logging.getLogger(__name__)
 
+# --- Textos y botones ---
+
+BOTON_REGISTRAR = "Registrar gasto"
+BOTON_ULTIMOS = "Últimos gastos"
+
+# Menú principal: queda fijo abajo del chat, en lugar del teclado.
+MENU = ReplyKeyboardMarkup(
+    [[BOTON_REGISTRAR, BOTON_ULTIMOS]],
+    resize_keyboard=True,
+    is_persistent=True,
+    input_field_placeholder="Elige una opción del menú",
+)
+
+BIENVENIDA = (
+    "Hola, soy tu bot de gastos.\n\n"
+    f"Toca «{BOTON_REGISTRAR}» para guardar un gasto o «{BOTON_ULTIMOS}» para ver los más recientes. "
+    "Los botones quedan siempre abajo del chat."
+)
 USO_GASTO = (
-    "Para registrar un gasto escribe:\n"
+    "También puedes registrar un gasto en una sola línea:\n"
     "/gasto <monto> <categoría> [descripción]\n\n"
     "Ejemplos:\n"
-    "/gasto 15000 comida almuerzo con Ana\n"
-    "/gasto 2.950 transporte"
+    "/gasto 15000 almuerzo con Ana\n"
+    "/gasto 3.500 antojo"
 )
 ULTIMOS_POR_DEFECTO = 10
 ULTIMOS_MAXIMO = 50
 ERROR_BASE_DE_DATOS = (
     "Tuve un problema con la base de datos y no pude completar eso. Intenta de nuevo en un momento."
 )
+CATEGORIA_NO_EXISTE = "Esa categoría ya no existe. Toca «Registrar gasto» para empezar de nuevo."
+BOTONES_POR_FILA = 2
+
+# Datos que viajan en cada botón (callback_data). Telegram permite hasta 64 bytes.
+CB_CATEGORIA = "cat:"  # seguido del id de la categoría, por ejemplo "cat:2"
+CB_NUEVA = "nueva"
+CB_CANCELAR = "cancelar"
+CB_PARECIDA_SI = "parecida:si"
+CB_PARECIDA_NO = "parecida:no"
+CB_SIN_DESCRIPCION = "sin_descripcion"
+
+# Pasos de la conversación para registrar un gasto.
+MONTO, CATEGORIA, NUEVA_CATEGORIA, CONFIRMAR_PARECIDA, DESCRIPCION = range(5)
+
+BOTON_CANCELAR = InlineKeyboardButton("Cancelar", callback_data=CB_CANCELAR)
+
+
+def teclado_categorias(categorias: list[Categoria]) -> InlineKeyboardMarkup:
+    botones = [InlineKeyboardButton(c.nombre, callback_data=f"{CB_CATEGORIA}{c.id}") for c in categorias]
+    filas = [botones[i : i + BOTONES_POR_FILA] for i in range(0, len(botones), BOTONES_POR_FILA)]
+    filas.append([InlineKeyboardButton("Nueva categoría", callback_data=CB_NUEVA)])
+    filas.append([BOTON_CANCELAR])
+    return InlineKeyboardMarkup(filas)
+
+
+def sesiones_de(context: ContextTypes.DEFAULT_TYPE) -> async_sessionmaker[AsyncSession]:
+    return context.bot_data["sesiones"]
+
+
+def hoy(context: ContextTypes.DEFAULT_TYPE) -> date:
+    return datetime.now(context.bot_data["zona_horaria"]).date()
+
+
+def confirmacion(guardado: Gasto) -> str:
+    detalle = f" ({guardado.descripcion})" if guardado.descripcion else ""
+    return (
+        f"Listo, guardé {formatear_pesos(guardado.monto)} en {guardado.categoria.nombre}{detalle} "
+        f"con fecha {formatear_fecha(guardado.fecha)}."
+    )
+
+
+def mensaje_categoria_desconocida(texto: str, categorias: list[Categoria]) -> str:
+    lineas = [f"No tengo la categoría «{texto}»."]
+    parecida = buscar_parecida(texto, categorias)
+    if parecida:
+        lineas.append(f"¿Quisiste decir {parecida.nombre}? Escríbela así en el comando.")
+    if categorias:
+        lineas.append("Tus categorías son: " + ", ".join(c.nombre for c in categorias) + ".")
+    lineas.append(f"Para crear una nueva, toca «{BOTON_REGISTRAR}» y luego «Nueva categoría».")
+    return "\n".join(lineas)
+
+
+# --- Comandos y botones del menú ---
 
 
 async def mi_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -44,74 +137,339 @@ async def mi_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-async def eco(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Responde 'Recibí: …' con el mismo texto que llegó."""
-    await update.message.reply_text(f"Recibí: {update.message.text}")
+async def inicio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/start y /menu: saluda y muestra el menú con botones."""
+    await update.message.reply_text(BIENVENIDA, reply_markup=MENU)
+
+
+async def texto_libre(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Un mensaje que no es del menú: recuerda cómo usar el bot."""
+    await update.message.reply_text(
+        f"No entendí ese mensaje. Usa los botones del menú, por ejemplo «{BOTON_REGISTRAR}».\n\n{USO_GASTO}",
+        reply_markup=MENU,
+    )
 
 
 async def gasto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/gasto <monto> <categoría> [descripción]: guarda un gasto con la fecha de hoy."""
+    """/gasto <monto> <categoría> [descripción]: guarda un gasto en una categoría que ya existe.
+
+    El comando no crea categorías: así un error de ortografía no termina en una categoría nueva.
+    """
     try:
         nuevo = leer_gasto(context.args or [])
     except GastoInvalido as error:
         await update.message.reply_text(f"{error}\n\n{USO_GASTO}")
         return
 
-    sesiones: async_sessionmaker[AsyncSession] = context.bot_data["sesiones"]
-    hoy = datetime.now(context.bot_data["zona_horaria"]).date()
     try:
-        async with sesiones() as session:
-            guardado = await guardar_gasto(session, update.effective_user.id, nuevo, hoy)
+        async with sesiones_de(context)() as session:
+            categoria = await buscar_por_nombre(session, nuevo.categoria)
+            if categoria is None:
+                categorias = await listar_categorias(session)
+                await update.message.reply_text(mensaje_categoria_desconocida(nuevo.categoria, categorias))
+                return
+            guardado = await guardar_gasto(
+                session, update.effective_user.id, nuevo.monto, categoria, nuevo.descripcion, hoy(context)
+            )
     except SQLAlchemyError:
         logger.exception("No se pudo guardar el gasto")
         await update.message.reply_text(ERROR_BASE_DE_DATOS)
         return
 
-    detalle = f" ({guardado.descripcion})" if guardado.descripcion else ""
-    await update.message.reply_text(
-        f"Listo, guardé {formatear_pesos(guardado.monto)} en {guardado.categoria}{detalle} "
-        f"con fecha {formatear_fecha(guardado.fecha)}."
-    )
+    await update.message.reply_text(confirmacion(guardado), reply_markup=MENU)
 
 
 async def ultimos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/ultimos [cantidad]: lista los gastos más recientes (10 si no se indica)."""
+    """/ultimos [cantidad] o el botón «Últimos gastos»: lista los gastos más recientes."""
+    mensaje = update.effective_message
     args = context.args or []
     limite = ULTIMOS_POR_DEFECTO
     if args:
         if not args[0].isdigit() or not 1 <= int(args[0]) <= ULTIMOS_MAXIMO:
-            await update.message.reply_text(
+            await mensaje.reply_text(
                 f"Escribe cuántos gastos quieres ver, un número de 1 a {ULTIMOS_MAXIMO}. "
                 "Por ejemplo: /ultimos 5"
             )
             return
         limite = int(args[0])
 
-    sesiones: async_sessionmaker[AsyncSession] = context.bot_data["sesiones"]
     try:
-        async with sesiones() as session:
+        async with sesiones_de(context)() as session:
             gastos = await ultimos_gastos(session, update.effective_user.id, limite)
     except SQLAlchemyError:
         logger.exception("No se pudieron consultar los gastos")
-        await update.message.reply_text(ERROR_BASE_DE_DATOS)
+        await mensaje.reply_text(ERROR_BASE_DE_DATOS)
         return
 
     if not gastos:
-        await update.message.reply_text(
-            "Todavía no tienes gastos guardados. Registra el primero así:\n/gasto 15000 comida almuerzo"
+        await mensaje.reply_text(
+            f"Todavía no tienes gastos guardados. Toca «{BOTON_REGISTRAR}» para guardar el primero.",
+            reply_markup=MENU,
         )
         return
 
     titulo = "Tu último gasto:" if len(gastos) == 1 else f"Tus últimos {len(gastos)} gastos:"
     lineas = [titulo]
     for g in gastos:
-        partes = [formatear_fecha(g.fecha), formatear_pesos(g.monto), g.categoria]
+        partes = [formatear_fecha(g.fecha), formatear_pesos(g.monto), g.categoria.nombre]
         if g.descripcion:
             partes.append(g.descripcion)
         lineas.append("• " + " · ".join(partes))
     total = sum((g.monto for g in gastos), Decimal(0))
     lineas.append(f"\nTotal: {formatear_pesos(total)}")
-    await update.message.reply_text("\n".join(lineas))
+    await mensaje.reply_text("\n".join(lineas), reply_markup=MENU)
+
+
+async def boton_vencido(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Se tocó un botón de un registro que ya terminó (o de antes de reiniciar el bot)."""
+    await update.callback_query.answer(
+        f"Ese botón ya no está activo. Toca «{BOTON_REGISTRAR}» para empezar de nuevo."
+    )
+
+
+# --- Conversación para registrar un gasto con botones ---
+# Pasos: monto -> categoría (o crear una nueva) -> descripción opcional -> guardar.
+# Lo que se va eligiendo queda en context.user_data hasta guardar o cancelar.
+
+
+async def iniciar_registro(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data.clear()
+    await update.message.reply_text(
+        "¿Cuánto gastaste? Escribe el monto en pesos, por ejemplo 15000 o 15.000.",
+        reply_markup=InlineKeyboardMarkup([[BOTON_CANCELAR]]),
+    )
+    return MONTO
+
+
+async def recibir_monto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    try:
+        monto = leer_monto(update.message.text)
+    except GastoInvalido as error:
+        await update.message.reply_text(f"{error}\nEscribe solo el número, o toca Cancelar.")
+        return MONTO
+
+    try:
+        async with sesiones_de(context)() as session:
+            categorias = await listar_categorias(session)
+    except SQLAlchemyError:
+        logger.exception("No se pudieron leer las categorías")
+        return await terminar(update, context, ERROR_BASE_DE_DATOS)
+
+    context.user_data["monto"] = monto
+    await update.message.reply_text(
+        f"¿En qué categoría va {formatear_pesos(monto)}?",
+        reply_markup=teclado_categorias(categorias),
+    )
+    return CATEGORIA
+
+
+async def elegir_categoria(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+    categoria_id = int(query.data.removeprefix(CB_CATEGORIA))
+    try:
+        async with sesiones_de(context)() as session:
+            categoria = await obtener_categoria(session, categoria_id)
+    except SQLAlchemyError:
+        logger.exception("No se pudo leer la categoría")
+        return await terminar(update, context, ERROR_BASE_DE_DATOS)
+
+    if categoria is None:
+        return await terminar(update, context, CATEGORIA_NO_EXISTE)
+    # Cambia el mensaje de los botones por la opción elegida, así no se tocan dos veces.
+    await query.edit_message_text(f"Categoría: {categoria.nombre}")
+    return await pedir_descripcion(update, context, categoria)
+
+
+async def recordar_botones(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Se escribió algo cuando el bot esperaba que se tocara un botón."""
+    await update.message.reply_text("Toca uno de los botones del mensaje de arriba, o Cancelar.")
+    # Sin return: la conversación se queda en el mismo paso.
+
+
+async def pedir_nombre_nueva(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Categoría nueva.")
+    await query.message.reply_text(
+        "Escribe el nombre de la nueva categoría, por ejemplo Transporte o Mercado.",
+        reply_markup=InlineKeyboardMarkup([[BOTON_CANCELAR]]),
+    )
+    return NUEVA_CATEGORIA
+
+
+async def recibir_nombre_nueva(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    try:
+        nombre = validar_nombre(update.message.text)
+    except NombreInvalido as error:
+        await update.message.reply_text(f"{error}\nEscribe otro nombre, o toca Cancelar.")
+        return NUEVA_CATEGORIA
+
+    try:
+        async with sesiones_de(context)() as session:
+            existente = await buscar_por_nombre(session, nombre)
+            if existente:
+                await update.message.reply_text(f"Ya tienes la categoría {existente.nombre}, uso esa.")
+                return await pedir_descripcion(update, context, existente)
+
+            parecida = buscar_parecida(nombre, await listar_categorias(session))
+            if parecida is None:
+                creada = await crear_categoria(session, nombre)
+                await update.message.reply_text(f"Creé la categoría {creada.nombre}.")
+                return await pedir_descripcion(update, context, creada)
+    except SQLAlchemyError:
+        logger.exception("No se pudo crear la categoría")
+        return await terminar(update, context, ERROR_BASE_DE_DATOS)
+
+    # Se parece a una que ya existe: puede ser un error de ortografía.
+    context.user_data["nombre_nuevo"] = nombre
+    context.user_data["parecida_id"] = parecida.id
+    await update.message.reply_text(
+        f"¿Quisiste decir {parecida.nombre}?",
+        reply_markup=InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(f"Sí, usar {parecida.nombre}", callback_data=CB_PARECIDA_SI)],
+                [InlineKeyboardButton(f"No, crear {nombre}", callback_data=CB_PARECIDA_NO)],
+                [BOTON_CANCELAR],
+            ]
+        ),
+    )
+    return CONFIRMAR_PARECIDA
+
+
+async def confirmar_parecida(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+    usar_parecida = query.data == CB_PARECIDA_SI
+    try:
+        async with sesiones_de(context)() as session:
+            if usar_parecida:
+                categoria = await obtener_categoria(session, context.user_data["parecida_id"])
+            else:
+                categoria = await crear_categoria(session, context.user_data["nombre_nuevo"])
+    except SQLAlchemyError:
+        logger.exception("No se pudo elegir o crear la categoría")
+        return await terminar(update, context, ERROR_BASE_DE_DATOS)
+
+    if categoria is None:
+        return await terminar(update, context, CATEGORIA_NO_EXISTE)
+    if usar_parecida:
+        await query.edit_message_text(f"Categoría: {categoria.nombre}")
+    else:
+        await query.edit_message_text(f"Creé la categoría {categoria.nombre}.")
+    return await pedir_descripcion(update, context, categoria)
+
+
+async def pedir_descripcion(update: Update, context: ContextTypes.DEFAULT_TYPE, categoria: Categoria) -> int:
+    context.user_data["categoria_id"] = categoria.id
+    await update.effective_message.reply_text(
+        "¿Quieres agregar una descripción? Escríbela, por ejemplo «con Ana», o toca Sin descripción.",
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Sin descripción", callback_data=CB_SIN_DESCRIPCION)], [BOTON_CANCELAR]]
+        ),
+    )
+    return DESCRIPCION
+
+
+async def recibir_descripcion(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    try:
+        descripcion = leer_descripcion(update.message.text)
+    except GastoInvalido as error:
+        await update.message.reply_text(f"{error}\nEscribe una más corta, o toca Sin descripción.")
+        return DESCRIPCION
+    return await guardar_y_confirmar(update, context, descripcion)
+
+
+async def sin_descripcion(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Sin descripción.")
+    return await guardar_y_confirmar(update, context, None)
+
+
+async def guardar_y_confirmar(update: Update, context: ContextTypes.DEFAULT_TYPE, descripcion: str | None) -> int:
+    datos = context.user_data
+    try:
+        async with sesiones_de(context)() as session:
+            categoria = await obtener_categoria(session, datos["categoria_id"])
+            if categoria is None:
+                return await terminar(update, context, CATEGORIA_NO_EXISTE)
+            guardado = await guardar_gasto(
+                session, update.effective_user.id, datos["monto"], categoria, descripcion, hoy(context)
+            )
+    except SQLAlchemyError:
+        logger.exception("No se pudo guardar el gasto")
+        return await terminar(update, context, ERROR_BASE_DE_DATOS)
+    return await terminar(update, context, confirmacion(guardado))
+
+
+async def cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.callback_query:
+        await update.callback_query.answer()
+        await update.callback_query.edit_message_text("Registro cancelado.")
+    return await terminar(update, context, "Listo, no guardé nada.")
+
+
+async def terminar(update: Update, context: ContextTypes.DEFAULT_TYPE, texto: str) -> int:
+    """Cierra la conversación, borra los datos a medias y vuelve a mostrar el menú."""
+    context.user_data.clear()
+    await update.effective_message.reply_text(texto, reply_markup=MENU)
+    return ConversationHandler.END
+
+
+def saliendo(callback: Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[None]]):
+    """Si en mitad del registro se usa otro botón o comando, se cierra el registro y se atiende eso."""
+
+    async def envoltura(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+        context.user_data.clear()
+        await callback(update, context)
+        return ConversationHandler.END
+
+    envoltura.__name__ = f"saliendo_{callback.__name__}"
+    return envoltura
+
+
+def conversacion_de_registro(solo_dueno: filters.BaseFilter) -> ConversationHandler:
+    boton_registrar = filters.Text([BOTON_REGISTRAR])
+    boton_ultimos = filters.Text([BOTON_ULTIMOS])
+    # Texto que escribe la persona: ni comandos ni los botones del menú.
+    texto = filters.TEXT & ~filters.COMMAND & ~boton_registrar & ~boton_ultimos
+
+    with warnings.catch_warnings():
+        # PTB avisa que con per_message=False los botones se siguen por chat y no por mensaje.
+        # Es lo que queremos: un solo registro a la vez por persona.
+        warnings.filterwarnings("ignore", category=PTBUserWarning, message=".*per_message.*")
+        return ConversationHandler(
+            entry_points=[MessageHandler(solo_dueno & boton_registrar, iniciar_registro)],
+            states={
+                MONTO: [MessageHandler(texto, recibir_monto)],
+                CATEGORIA: [
+                    CallbackQueryHandler(elegir_categoria, pattern=rf"^{CB_CATEGORIA}\d+$"),
+                    CallbackQueryHandler(pedir_nombre_nueva, pattern=f"^{CB_NUEVA}$"),
+                    MessageHandler(texto, recordar_botones),
+                ],
+                NUEVA_CATEGORIA: [MessageHandler(texto, recibir_nombre_nueva)],
+                CONFIRMAR_PARECIDA: [
+                    CallbackQueryHandler(confirmar_parecida, pattern=f"^({CB_PARECIDA_SI}|{CB_PARECIDA_NO})$"),
+                    MessageHandler(texto, recordar_botones),
+                ],
+                DESCRIPCION: [
+                    MessageHandler(texto, recibir_descripcion),
+                    CallbackQueryHandler(sin_descripcion, pattern=f"^{CB_SIN_DESCRIPCION}$"),
+                ],
+            },
+            fallbacks=[
+                CallbackQueryHandler(cancelar, pattern=f"^{CB_CANCELAR}$"),
+                CommandHandler("cancelar", cancelar),
+                MessageHandler(boton_ultimos, saliendo(ultimos)),
+                CommandHandler("ultimos", saliendo(ultimos)),
+                CommandHandler("gasto", saliendo(gasto)),
+                CommandHandler(["start", "menu"], saliendo(inicio)),
+            ],
+            # Tocar «Registrar gasto» en mitad de un registro empieza uno nuevo.
+            allow_reentry=True,
+            name="registro_de_gasto",
+        )
 
 
 def register_handlers(application: Application, allowed_user_id: int | None) -> None:
@@ -125,11 +483,16 @@ def register_handlers(application: Application, allowed_user_id: int | None) -> 
         return
 
     solo_dueno = filters.User(user_id=allowed_user_id)
+    # La conversación va primero: mientras hay un registro a medias, ella recibe los mensajes.
+    # Solo la dueña puede empezarla, así que los pasos siguientes también son solo suyos.
+    application.add_handler(conversacion_de_registro(solo_dueno))
+    application.add_handler(CommandHandler(["start", "menu"], inicio, filters=solo_dueno))
     application.add_handler(CommandHandler("gasto", gasto, filters=solo_dueno))
     application.add_handler(CommandHandler("ultimos", ultimos, filters=solo_dueno))
-    application.add_handler(
-        MessageHandler(solo_dueno & filters.TEXT & ~filters.COMMAND, eco)
-    )
+    application.add_handler(MessageHandler(solo_dueno & filters.Text([BOTON_ULTIMOS]), ultimos))
+    # Botones de un registro que ya terminó: solo se avisa que ya no sirven, no se guarda nada.
+    application.add_handler(CallbackQueryHandler(boton_vencido))
+    application.add_handler(MessageHandler(solo_dueno & filters.TEXT & ~filters.COMMAND, texto_libre))
 
 
 def build_application(

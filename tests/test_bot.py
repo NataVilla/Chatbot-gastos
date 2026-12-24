@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from telegram import Bot, Update, User
 
-from app.bot import build_application, eco, mi_id
+from app.bot import MENU, build_application, mi_id, texto_libre
 from tests.conftest import DUENO_ID, OTRO_ID, TOKEN_FALSO, mensaje
 
 
@@ -25,7 +25,7 @@ def handlers_que_responden(application, data: dict):
 
 def test_responde_al_dueno():
     application = build_application(TOKEN_FALSO, DUENO_ID, webhook_mode=True)
-    assert handlers_que_responden(application, mensaje(DUENO_ID, "hola")) == [eco]
+    assert handlers_que_responden(application, mensaje(DUENO_ID, "hola")) == [texto_libre]
 
 
 def test_ignora_a_otras_personas():
@@ -44,12 +44,14 @@ def test_sin_allowed_user_id_no_responde_mensajes():
     assert handlers_que_responden(application, mensaje(DUENO_ID, "/miid")) == [mi_id]
 
 
-async def test_eco_responde_recibi():
+async def test_texto_libre_recuerda_el_menu():
     update = MagicMock()
     update.message.text = "almuerzo 15000"
     update.message.reply_text = AsyncMock()
-    await eco(update, MagicMock())
-    update.message.reply_text.assert_awaited_once_with("Recibí: almuerzo 15000")
+    await texto_libre(update, MagicMock())
+    texto = update.message.reply_text.await_args.args[0]
+    assert texto.startswith("No entendí ese mensaje")
+    assert update.message.reply_text.await_args.kwargs["reply_markup"] is MENU
 
 
 async def test_miid_dice_el_id():

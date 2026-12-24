@@ -8,7 +8,7 @@ from tests.conftest import DUENO_ID, mensaje
 
 def test_health(settings, fake_telegram_app):
     with TestClient(create_app(settings, fake_telegram_app)) as client:
-        assert client.get("/health").json() == {"status": "ok"}
+        assert client.get("/health").json() == {"status": "ok", "version": "2.0.0"}
     fake_telegram_app.initialize.assert_awaited_once()
     fake_telegram_app.shutdown.assert_awaited_once()
 
