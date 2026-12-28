@@ -12,6 +12,7 @@ from app import __version__
 from app.bot import build_application
 from app.config import WEBHOOK_PATH, Settings, get_settings
 from app.db import crear_engine, crear_sesiones
+from app.consultor import crear_consultor
 from app.interprete import crear_interprete
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None, telegram_app: Application | Non
             sesiones=crear_sesiones(engine),
             zona_horaria=settings.timezone,
             interprete=crear_interprete(settings.clave_claude, settings.claude_model, settings.claude_effort),
+            consultor=crear_consultor(settings.clave_claude, settings.claude_model, settings.claude_effort),
         )
 
     if not settings.webhook_secret:

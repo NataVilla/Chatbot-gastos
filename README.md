@@ -2,7 +2,9 @@
 
 Bot de Telegram para registrar y consultar mis gastos del día a día. Proyecto de portafolio construido por entregas.
 
-**Versión 2.1 (esta):** le escribes el gasto como lo dirías («gasté 20 mil en el bus», «ayer mercado 85.500», «dos lucas de tinto») y la API de Claude lo entiende: monto, categoría de tu lista, descripción y fecha. Antes de guardar, el bot muestra lo que entendió y tú confirmas con un botón. Nada se guarda sin tu toque.
+**Versión 2.2 (esta):** le preguntas por tus gastos («¿cuánto gasté en almuerzos este mes?», «¿en qué se me fue la plata la semana pasada?») y Claude responde con cifras sacadas de la base, usando tres consultas como herramientas. El botón «Resumen del mes» (o `/mes`) envía el total del mes por categoría con un gráfico de barras hecho con matplotlib.
+
+**Versión 2.1:** le escribes el gasto como lo dirías («gasté 20 mil en el bus», «ayer mercado 85.500», «dos lucas de tinto») y la API de Claude lo entiende: monto, categoría de tu lista, descripción y fecha. Antes de guardar, el bot muestra lo que entendió y tú confirmas con un botón. Nada se guarda sin tu toque.
 
 **Versión 2.0:** menú con botones en Telegram. Se registra un gasto tocando botones, sin escribir comandos, y cada gasto va a una categoría de una lista guardada en la base (Desayuno, Almuerzo, Cena, Antojo y las que se creen). Así los totales y las gráficas no se parten por cómo se escribió cada categoría.
 
@@ -15,7 +17,8 @@ Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
 - Python 3.12, FastAPI y Uvicorn
 - python-telegram-bot 22 (webhook en producción, polling en desarrollo)
 - PostgreSQL 17, SQLAlchemy 2 (asíncrono, con asyncpg) y Alembic para las migraciones
-- API de Claude (SDK oficial `anthropic` para Python) con salida estructurada validada con Pydantic
+- API de Claude (SDK oficial `anthropic` para Python) con salida estructurada validada con Pydantic y uso de herramientas (tool use)
+- matplotlib para el gráfico del mes
 - pydantic-settings para la configuración
 - Docker y docker-compose
 - pytest
@@ -32,13 +35,21 @@ Telegram ──POST /webhook/telegram──▶ FastAPI ──▶ python-telegram
 - Los mensajes y comandos de cualquier otra cuenta se ignoran. El comando `/miid` responde a cualquiera con su propio ID, para configurar el bot por primera vez.
 - `GET /health` sirve para revisar que la app está viva.
 - Un mensaje escrito que no es del menú ni un comando va a la API de Claude, que devuelve los datos del gasto en un formato fijo. El bot los muestra con botones y solo guarda cuando tocas «Guardar».
+- Si el mensaje es una pregunta sobre tus gastos, va a una segunda llamada a Claude con tres herramientas de consulta. Claude pide la consulta que necesita, el bot la corre en PostgreSQL (solo con tus gastos) y Claude escribe la respuesta con esas cifras:
+
+```
+Pregunta ──▶ Claude ──pide total_periodo(1 dic, 28 dic, Almuerzo)──▶ bot ──▶ PostgreSQL
+                ◀──────────────── {"total": "$33.500", "gastos": 2} ────────┘
+         ──▶ «Este mes llevas $33.500 en almuerzos, en 2 gastos.»
+```
 
 ## Cómo se usa
 
-Escríbele `/start` al bot. Abajo del chat aparece un menú fijo con dos botones:
+Escríbele `/start` al bot. Abajo del chat aparece un menú fijo con tres botones:
 
 - **Registrar gasto:** el bot pregunta el monto, muestra las categorías como botones y pregunta si quieres agregar una descripción (o tocas «Sin descripción»). Al final confirma lo que guardó.
 - **Últimos gastos:** lista tus 10 gastos más recientes y su total.
+- **Resumen del mes:** envía el total del mes en curso, el promedio por día y cuánto va en cada categoría, con un gráfico de barras.
 
 Un registro se ve así:
 
@@ -84,6 +95,44 @@ Bot:  Listo, guardé $85.500 en Mercado con fecha 23/12/2026.
 - Si el mensaje no es un gasto (por ejemplo «hola»), el bot lo dice y no guarda nada.
 - Si la API falla (sin internet, clave mala, sin saldo), el bot explica qué pasó en palabras sencillas y el resto del bot sigue funcionando.
 
+### Preguntarle por tus gastos
+
+Con la API de Claude configurada, también puedes preguntar:
+
+```
+Tú:   ¿cuánto gasté en almuerzos este mes?
+Bot:  Este mes llevas $33.500 en almuerzos, en 2 gastos.
+Tú:   ¿en qué gasté más la semana pasada?
+Bot:  La semana pasada (del 21 al 27 de diciembre) gastaste $104.000. Lo que más pesó:
+      • Mercado: $85.500 (82%)
+      • Almuerzo: $18.500 (18%)
+```
+
+- Las cifras salen de la base, nunca de lo que el modelo crea recordar. Claude tiene tres herramientas que solo leen: `total_por_categoria`, `total_periodo` y `ultimos_gastos`.
+- «Este mes», «la semana pasada» o «en noviembre» se calculan con la fecha de hoy en hora de Colombia (`TIMEZONE`).
+- Una pregunta nunca guarda nada, aunque nombre montos («¿gasté más de 50 mil en mercado?»).
+- Cada pregunta hace de 2 a 3 llamadas a la API (una para saber que es pregunta y una o dos para consultar). Con Haiku 5.5 cuesta alrededor de USD 0,001.
+
+### Resumen del mes
+
+El botón **Resumen del mes** o el comando `/mes` envían una foto con el gráfico y este texto:
+
+```
+Resumen de diciembre 2026
+Total: $721.500 en 47 gastos
+Promedio por día: $25.768 (28 días)
+
+Por categoría:
+• Almuerzo: $312.000 (43%)
+• Mercado: $245.500 (34%)
+• Transporte: $96.000 (13%)
+...
+```
+
+- Del mes en curso, el promedio se cuenta hasta hoy. `/mes 2026-11` muestra un mes que ya pasó, con todos sus días.
+- Si hay más de 10 categorías, el gráfico junta las más pequeñas en «Otras». El texto las muestra todas.
+- El resumen y el gráfico no usan la API de Claude: funcionan sin clave.
+
 ### Categorías
 
 - El bot arranca con cuatro categorías fijas: **Desayuno, Almuerzo, Cena y Antojo**.
@@ -101,6 +150,7 @@ Los botones son la forma principal de uso. Los comandos siguen funcionando para 
 | `/start` o `/menu` | Muestra el menú con botones. |
 | `/gasto <monto> <categoría> [descripción]` | Guarda un gasto con la fecha de hoy, en una categoría que ya exista. |
 | `/ultimos [cantidad]` | Lista tus gastos más recientes (10 si no dices cuántos, máximo 50) y su total. |
+| `/mes [AAAA-MM]` | Resumen del mes con su gráfico de barras. Sin nada, el mes en curso; `/mes 2026-11`, noviembre de 2026. |
 | `/cancelar` | Cancela el registro que está a medias o el gasto escrito que falta confirmar. |
 | `/miid` | Te dice tu ID de Telegram. |
 
@@ -110,6 +160,8 @@ Ejemplos:
 /gasto 15000 almuerzo con Ana
 /gasto 3.500 antojo
 /ultimos 5
+/mes
+/mes 2026-11
 ```
 
 `/gasto` no crea categorías: si la categoría no existe, el bot sugiere la más parecida y lista las que hay. Así un error al escribir no termina en una categoría nueva. Para crear una, usa el botón «Registrar gasto» y luego «Nueva categoría».
@@ -140,6 +192,11 @@ Reglas del formato:
 - **Modelo configurable.** El nombre del modelo va en `CLAUDE_MODEL`, así se cambia de Haiku a Sonnet sin tocar código. Con esfuerzo bajo (`CLAUDE_EFFORT=low`) el modelo piensa menos: responde más rápido y cuesta menos.
 - **Errores por tipo, no por texto.** Los errores de la API se distinguen por su clase (clave inválida, modelo inexistente, sin saldo, límite, sin conexión) y cada uno tiene su mensaje. El texto del error de la API nunca se le muestra a la persona.
 - **Botones con token.** Cada mensaje «Entendí esto» lleva un código corto en sus botones. Si escribes otro gasto antes de confirmar el primero, los botones viejos ya no hacen nada.
+- **Las cifras de las respuestas vienen de herramientas.** Para responder preguntas, Claude no ve la base: pide `total_por_categoria`, `total_periodo` o `ultimos_gastos`, el bot las corre con SQL (`SUM` y `COUNT` agrupados) y le devuelve los montos ya escritos en pesos (`$15.000`). Así el modelo no suma ni redondea, y una cifra de la respuesta siempre sale de la base.
+- **Herramientas que solo leen y solo ven tus gastos.** Ninguna herramienta escribe o borra, y cada una filtra por `telegram_user_id` en el código, no en lo que pide el modelo. Las fechas se revisan antes de consultar (formato, orden, nada en el futuro) y un error vuelve a Claude como resultado con `is_error`, para que corrija.
+- **Herramientas estrictas (`strict: true`).** La API obliga a que cada llamada cumpla el esquema: fechas `AAAA-MM-DD` y la categoría como lista cerrada de la tabla `categorias` o `null`. Las llamadas solo se corren si `stop_reason` es `tool_use`, y el ciclo se corta después de 5 vueltas.
+- **Primero se decide si es gasto o pregunta.** El intérprete de la versión 2.1 ahora también marca `es_pregunta`. Así «¿gasté más de 50 mil en mercado?» no se toma como un gasto de $50.000.
+- **Gráfico con `Figure`, sin `pyplot`.** `matplotlib.figure.Figure` no abre ventanas ni guarda estado global, y se dibuja en otro hilo (`asyncio.to_thread`) para que el bot siga atendiendo mientras tanto. Barras horizontales de un solo color, ordenadas de mayor a menor, con el valor escrito al final de cada barra para no tener que leer el eje.
 - **Migraciones con un comando, no al arrancar.** Así se ve claro cuándo cambia la base. En Railway (entrega 5) se puede correr el mismo comando antes de cada despliegue.
 
 ## Configuración
@@ -186,7 +243,7 @@ La clave va solo en el `.env`, que está en `.gitignore`. Nunca la pongas en el 
 
 ### Comparar modelos con frases de prueba
 
-`evaluacion/frases.json` tiene 30 frases con la respuesta correcta (monto, categoría y fecha). Cámbialas por frases como las escribirías tú y pon tus categorías en la lista. Luego:
+`evaluacion/frases.json` tiene 32 frases con la respuesta correcta (monto, categoría y fecha). Cámbialas por frases como las escribirías tú y pon tus categorías en la lista. Luego:
 
 ```bash
 docker compose build
@@ -195,7 +252,7 @@ docker compose run --rm bot python -m app.evaluar_modelos claude-haiku-5-5 claud
 
 Antes de empezar, el script muestra cuánto costaría más o menos y pregunta si sigue. Al final muestra, por modelo, cuántas frases acertó completas, los aciertos de monto, categoría y fecha, el tiempo promedio, los tokens y su costo, y las frases que falló.
 
-Cada frase es una llamada real a la API y se descuenta de tu saldo. Con los precios del 24/12/2026 (Haiku 5.5: USD 0,10 y 0,50 por millón de tokens de entrada y salida; Sonnet 5.6: USD 2 y 10), las 30 frases con los dos modelos cuestan alrededor de USD 0,15.
+Cada frase es una llamada real a la API y se descuenta de tu saldo. Con los precios del 24/12/2026 (Haiku 5.5: USD 0,10 y 0,50 por millón de tokens de entrada y salida; Sonnet 5.6: USD 2 y 10), las 32 frases con los dos modelos cuestan alrededor de USD 0,15. Tres de las frases son preguntas («¿cuánto llevo en almuerzos?»): el modelo debe reconocerlas como no gasto.
 
 ## Correrlo en desarrollo (polling, sin dominio)
 
@@ -285,7 +342,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Las pruebas no usan la red, ni un token real de Telegram, ni la API de Claude: un intérprete falso reemplaza a Claude. Revisan el formato que se le pide a Claude, la revisión de su respuesta, el mensaje de cada error de la API, la confirmación con botones (guardar, cambiar categoría o monto, crear la categoría sugerida, cancelar y botones viejos), el script de evaluación,  el webhook, el filtro por usuario, el registro completo con botones (pasando por la `Application` real de python-telegram-bot), la creación de categorías y las sugerencias por ortografía, `/gasto` y `/ultimos`, que las migraciones suban, bajen y coincidan con los modelos, que la migración `0002` no pierda gastos, y que cada persona vea solo sus gastos.
+Las pruebas no usan la red, ni un token real de Telegram, ni la API de Claude: un intérprete y un cliente de Anthropic falsos reemplazan a Claude. Revisan los totales por categoría y por periodo, el resumen del mes y su gráfico, `/mes` y su botón, el ciclo de herramientas (una o varias llamadas, errores de entrada, respuestas que no terminaron bien, el tope de vueltas), que las herramientas solo vean los gastos de su dueño, el formato que se le pide a Claude, la revisión de su respuesta, el mensaje de cada error de la API, la confirmación con botones (guardar, cambiar categoría o monto, crear la categoría sugerida, cancelar y botones viejos), el script de evaluación,  el webhook, el filtro por usuario, el registro completo con botones (pasando por la `Application` real de python-telegram-bot), la creación de categorías y las sugerencias por ortografía, `/gasto` y `/ultimos`, que las migraciones suban, bajen y coincidan con los modelos, que la migración `0002` no pierda gastos, y que cada persona vea solo sus gastos.
 
 Por defecto usan SQLite en un archivo temporal, así que no necesitas PostgreSQL para correrlas. Para probarlas contra PostgreSQL, crea una base vacía solo para pruebas y define `TEST_DATABASE_URL`:
 
@@ -303,6 +360,9 @@ app/
   categorias.py  # Nombres, comparación sin tildes, sugerencias y consultas de categorías
   gastos.py      # Lectura del monto y del comando, formato de pesos y consultas de gastos
   interprete.py  # Lectura de gastos en lenguaje natural con la API de Claude
+  consultas.py   # Totales por categoría y por periodo (solo leen)
+  consultor.py   # Respuestas a preguntas: Claude con las consultas como herramientas
+  resumen.py     # Resumen del mes y gráfico de barras con matplotlib
   evaluar_modelos.py  # Compara modelos de Claude con las frases de prueba
   bot.py         # Menú con botones, registro paso a paso, comandos y filtro por usuario
   main.py        # App FastAPI y endpoint del webhook
@@ -319,5 +379,4 @@ CHANGELOG.md
 
 ## Próximas entregas
 
-4. Consultas y gráficas con matplotlib.
 5. CI con GitHub Actions y despliegue en Railway.

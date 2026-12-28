@@ -1,7 +1,9 @@
 """Lógica del bot de Telegram: menú con botones, registro de gastos paso a paso, gastos escritos
-en lenguaje natural (con la API de Claude) y comandos."""
+en lenguaje natural (con la API de Claude), preguntas sobre los gastos, resumen del mes y comandos."""
 
+import asyncio
 import logging
+import re
 import secrets
 import warnings
 from collections.abc import Awaitable, Callable
@@ -43,8 +45,10 @@ from app.gastos import (
     leer_monto,
     ultimos_gastos,
 )
-from app.interprete import GastoInterpretado, InterpretacionFallida, Interprete, NoEsGasto
+from app.consultor import ConsultaFallida, Consultor, HerramientasDeLaBase
+from app.interprete import EsPregunta, GastoInterpretado, InterpretacionFallida, Interprete, NoEsGasto
 from app.models import Categoria, Gasto
+from app.resumen import grafico_png, resumen_del_mes, texto_resumen
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +56,11 @@ logger = logging.getLogger(__name__)
 
 BOTON_REGISTRAR = "Registrar gasto"
 BOTON_ULTIMOS = "Últimos gastos"
+BOTON_MES = "Resumen del mes"
 
 # Menú principal: queda fijo abajo del chat, en lugar del teclado.
 MENU = ReplyKeyboardMarkup(
-    [[BOTON_REGISTRAR, BOTON_ULTIMOS]],
+    [[BOTON_REGISTRAR, BOTON_ULTIMOS], [BOTON_MES]],
     resize_keyboard=True,
     is_persistent=True,
     input_field_placeholder="Elige una opción del menú",
@@ -63,10 +68,12 @@ MENU = ReplyKeyboardMarkup(
 
 BIENVENIDA = (
     "Hola, soy tu bot de gastos.\n\n"
-    f"Toca «{BOTON_REGISTRAR}» para guardar un gasto o «{BOTON_ULTIMOS}» para ver los más recientes. "
+    f"Toca «{BOTON_REGISTRAR}» para guardar un gasto, «{BOTON_ULTIMOS}» para ver los más recientes "
+    f"o «{BOTON_MES}» para ver el total del mes con su gráfico. "
     "Los botones quedan siempre abajo del chat.\n\n"
     "También puedes escribirme el gasto como lo dirías, por ejemplo «gasté 20 mil en el bus» "
-    "o «ayer almuerzo 18.500». Antes de guardarlo te muestro lo que entendí."
+    "o «ayer almuerzo 18.500». Antes de guardarlo te muestro lo que entendí.\n\n"
+    "Y puedes preguntarme por tus gastos, por ejemplo «¿cuánto gasté en almuerzos este mes?»."
 )
 EJEMPLOS_LENGUAJE_NATURAL = "Escríbelo como lo dirías, por ejemplo «gasté 20 mil en el bus» o «ayer almuerzo 18.500»."
 SIN_CLAUDE = (
@@ -156,8 +163,8 @@ async def inicio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def texto_libre(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Un mensaje escrito que no es del menú.
 
-    Si Claude está configurado, se interpreta como un gasto en lenguaje natural.
-    Si no, se recuerda cómo usar el bot.
+    Si Claude está configurado, se interpreta como un gasto en lenguaje natural, o como una
+    pregunta sobre los gastos si eso es lo que parece. Si no, se recuerda cómo usar el bot.
     """
     pendiente = context.user_data.get(PENDIENTE)
     if pendiente and pendiente.get("esperando") == "monto":
@@ -243,6 +250,71 @@ async def ultimos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     total = sum((g.monto for g in gastos), Decimal(0))
     lineas.append(f"\nTotal: {formatear_pesos(total)}")
     await mensaje.reply_text("\n".join(lineas), reply_markup=MENU)
+
+
+# --- Resumen del mes ---
+
+# Caption de una foto en Telegram: máximo 1024 caracteres.
+MAX_CAPTION = 1024
+_PATRON_MES = re.compile(r"^(\d{4})-(\d{1,2})$")
+USO_MES = (
+    "Para ver otro mes escribe /mes con el año y el mes, por ejemplo /mes 2026-11. "
+    "Sin nada, te muestro el mes en curso."
+)
+
+
+def leer_mes(args: list[str], hoy_: date) -> tuple[int, int]:
+    """/mes -> mes en curso. /mes 2026-11 -> noviembre de 2026. Un mes futuro no vale."""
+    if not args:
+        return hoy_.year, hoy_.month
+    coincide = _PATRON_MES.match(args[0].strip())
+    if not coincide or len(args) > 1:
+        raise ValueError(USO_MES)
+    anio, mes = int(coincide.group(1)), int(coincide.group(2))
+    if not 1 <= mes <= 12 or anio < 2000:
+        raise ValueError(USO_MES)
+    if (anio, mes) > (hoy_.year, hoy_.month):
+        raise ValueError("Ese mes todavía no llega. " + USO_MES)
+    return anio, mes
+
+
+async def mes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/mes [AAAA-MM] o el botón «Resumen del mes»: total, categorías y gráfico de barras."""
+    mensaje = update.effective_message
+    hoy_ = hoy(context)
+    try:
+        anio, numero_mes = leer_mes(context.args or [], hoy_)
+    except ValueError as error:
+        await mensaje.reply_text(str(error), reply_markup=MENU)
+        return
+
+    try:
+        async with sesiones_de(context)() as session:
+            resumen = await resumen_del_mes(session, update.effective_user.id, anio, numero_mes, hoy_)
+    except SQLAlchemyError:
+        logger.exception("No se pudo armar el resumen del mes")
+        await mensaje.reply_text(ERROR_BASE_DE_DATOS, reply_markup=MENU)
+        return
+
+    texto = texto_resumen(resumen)
+    if not resumen.categorias:
+        await mensaje.reply_text(texto, reply_markup=MENU)
+        return
+
+    try:
+        # El gráfico se dibuja en otro hilo: así el bot sigue atendiendo mientras tanto.
+        imagen = await asyncio.to_thread(grafico_png, resumen)
+    except Exception:  # noqa: BLE001 - sin gráfico, el resumen en texto sigue sirviendo
+        logger.exception("No se pudo dibujar el gráfico del mes")
+        await mensaje.reply_text(texto + "\n\n(No pude dibujar el gráfico esta vez.)", reply_markup=MENU)
+        return
+
+    nombre_archivo = f"gastos-{anio}-{numero_mes:02d}.png"
+    if len(texto) <= MAX_CAPTION:
+        await mensaje.reply_photo(photo=imagen, filename=nombre_archivo, caption=texto, reply_markup=MENU)
+    else:
+        await mensaje.reply_text(texto)
+        await mensaje.reply_photo(photo=imagen, filename=nombre_archivo, reply_markup=MENU)
 
 
 async def boton_vencido(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -365,6 +437,9 @@ async def interpretar_gasto(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     await mostrar_escribiendo(update)
     try:
         leido = await interprete.interpretar(mensaje.text, [c.nombre for c in categorias], hoy(context))
+    except EsPregunta:
+        await responder_pregunta(update, context, categorias)
+        return
     except NoEsGasto:
         await mensaje.reply_text(
             f"No vi un gasto con su monto en ese mensaje. {EJEMPLOS_LENGUAJE_NATURAL}\n"
@@ -389,6 +464,36 @@ async def interpretar_gasto(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         await mensaje.reply_text(ERROR_BASE_DE_DATOS, reply_markup=MENU)
         return
     await mensaje.reply_text(texto, reply_markup=teclado)
+
+
+async def responder_pregunta(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, categorias: list[Categoria]
+) -> None:
+    """Una pregunta sobre los gastos guardados: Claude la responde con las herramientas de consulta."""
+    mensaje = update.message
+    consultor: Consultor | None = context.bot_data.get("consultor")
+    if consultor is None:
+        await mensaje.reply_text(
+            f"Por ahora no puedo responder preguntas. Toca «{BOTON_MES}» o «{BOTON_ULTIMOS}».",
+            reply_markup=MENU,
+        )
+        return
+
+    herramientas = HerramientasDeLaBase(sesiones_de(context), update.effective_user.id, categorias)
+    await mostrar_escribiendo(update)
+    try:
+        respuesta = await consultor.responder(mensaje.text, [c.nombre for c in categorias], hoy(context), herramientas)
+    except ConsultaFallida as error:
+        await mensaje.reply_text(
+            f"{error}\nMientras tanto puedes ver tus cifras con «{BOTON_MES}» o «{BOTON_ULTIMOS}».",
+            reply_markup=MENU,
+        )
+        return
+    except SQLAlchemyError:
+        logger.exception("Falló una consulta de la base para responder una pregunta")
+        await mensaje.reply_text(ERROR_BASE_DE_DATOS, reply_markup=MENU)
+        return
+    await mensaje.reply_text(respuesta.texto, reply_markup=MENU)
 
 
 def nuevo_pendiente(leido: GastoInterpretado, categorias: list[Categoria]) -> dict:
@@ -724,8 +829,9 @@ def saliendo(callback: Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[N
 def conversacion_de_registro(solo_dueno: filters.BaseFilter) -> ConversationHandler:
     boton_registrar = filters.Text([BOTON_REGISTRAR])
     boton_ultimos = filters.Text([BOTON_ULTIMOS])
+    boton_mes = filters.Text([BOTON_MES])
     # Texto que escribe la persona: ni comandos ni los botones del menú.
-    texto = filters.TEXT & ~filters.COMMAND & ~boton_registrar & ~boton_ultimos
+    texto = filters.TEXT & ~filters.COMMAND & ~boton_registrar & ~boton_ultimos & ~boton_mes
 
     with warnings.catch_warnings():
         # PTB avisa que con per_message=False los botones se siguen por chat y no por mensaje.
@@ -755,6 +861,8 @@ def conversacion_de_registro(solo_dueno: filters.BaseFilter) -> ConversationHand
                 CommandHandler("cancelar", cancelar),
                 MessageHandler(boton_ultimos, saliendo(ultimos)),
                 CommandHandler("ultimos", saliendo(ultimos)),
+                MessageHandler(boton_mes, saliendo(mes)),
+                CommandHandler("mes", saliendo(mes)),
                 CommandHandler("gasto", saliendo(gasto)),
                 CommandHandler(["start", "menu"], saliendo(inicio)),
             ],
@@ -782,6 +890,8 @@ def register_handlers(application: Application, allowed_user_id: int | None) -> 
     application.add_handler(CommandHandler("gasto", gasto, filters=solo_dueno))
     application.add_handler(CommandHandler("ultimos", ultimos, filters=solo_dueno))
     application.add_handler(MessageHandler(solo_dueno & filters.Text([BOTON_ULTIMOS]), ultimos))
+    application.add_handler(CommandHandler("mes", mes, filters=solo_dueno))
+    application.add_handler(MessageHandler(solo_dueno & filters.Text([BOTON_MES]), mes))
     application.add_handler(CommandHandler("cancelar", cancelar_fuera_de_registro, filters=solo_dueno))
     application.add_handler(
         CallbackQueryHandler(boton_lenguaje_natural, pattern=rf"^{CB_NL}[a-z]:[0-9a-f]+(:\d+)?$")
@@ -799,6 +909,7 @@ def build_application(
     sesiones: async_sessionmaker[AsyncSession] | None = None,
     zona_horaria: str = "America/Bogota",
     interprete: Interprete | None = None,
+    consultor: Consultor | None = None,
     al_cerrar: Callable[[Application], Awaitable[None]] | None = None,
 ) -> Application:
     builder = Application.builder().token(token)
@@ -813,6 +924,8 @@ def build_application(
     application.bot_data["zona_horaria"] = ZoneInfo(zona_horaria)
     # None si falta ANTHROPIC_API_KEY o CLAUDE_MODEL: el bot funciona igual, sin lenguaje natural.
     application.bot_data["interprete"] = interprete
+    # Responde preguntas sobre los gastos. None si falta ANTHROPIC_API_KEY o CLAUDE_MODEL.
+    application.bot_data["consultor"] = consultor
     if interprete is None:
         logger.info("Gastos en lenguaje natural desactivados: falta ANTHROPIC_API_KEY o CLAUDE_MODEL.")
     else:

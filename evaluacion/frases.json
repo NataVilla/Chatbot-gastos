@@ -141,6 +141,14 @@
       "es_gasto": false
     },
     {
+      "frase": "¿gasté más de 50 mil en mercado esta semana?",
+      "es_gasto": false
+    },
+    {
+      "frase": "cuánto llevo en almuerzos",
+      "es_gasto": false
+    },
+    {
       "frase": "cena 32 mil ayer",
       "es_gasto": true,
       "monto": 32000,

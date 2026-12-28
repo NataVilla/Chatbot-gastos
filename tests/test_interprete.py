@@ -32,6 +32,7 @@ USO = Uso(tokens_entrada=500, tokens_salida=80, segundos=0.5)
 def leido(**campos):
     base = dict(
         es_gasto=True,
+        es_pregunta=False,
         monto=20000,
         categoria="Transporte",
         categoria_nueva=None,
@@ -86,6 +87,7 @@ def test_formato_solo_acepta_categorias_de_la_lista():
     assert esquema["additionalProperties"] is False
     assert set(esquema["required"]) == {
         "es_gasto",
+        "es_pregunta",
         "monto",
         "categoria",
         "categoria_nueva",
@@ -94,7 +96,7 @@ def test_formato_solo_acepta_categorias_de_la_lista():
     }
     with pytest.raises(ValueError):
         formato_de_respuesta(CATEGORIAS)(
-            es_gasto=True, monto=1, categoria="Inventada", categoria_nueva=None, descripcion=None, fecha=HOY
+            es_gasto=True, es_pregunta=False, monto=1, categoria="Inventada", categoria_nueva=None, descripcion=None, fecha=HOY
         )
 
 
@@ -262,3 +264,12 @@ def test_esfuerzo_invalido(monkeypatch):
     monkeypatch.setenv("CLAUDE_EFFORT", "muchisimo")
     with pytest.raises(ValueError):
         ClaudeSettings(_env_file=None)
+
+
+def test_pregunta_sobre_gastos():
+    from app.interprete import EsPregunta
+
+    with pytest.raises(EsPregunta):
+        revisar(leido(es_gasto=False, es_pregunta=True, monto=None), CATEGORIAS, HOY, USO)
+    # Una pregunta también es «no es gasto»: el script de evaluación la cuenta así.
+    assert issubclass(EsPregunta, NoEsGasto)

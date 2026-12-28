@@ -2,6 +2,20 @@
 
 Todos los cambios importantes del proyecto. El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y las versiones siguen [versionado semántico](https://semver.org/lang/es/).
 
+## 2.2.0 - 2026-12-28
+
+### Agregado
+
+- Preguntas sobre los gastos en lenguaje natural: «¿cuánto gasté en almuerzos este mes?», «¿en qué se me fue la plata la semana pasada?». Claude responde con cifras de la base usando tres herramientas que solo leen: `total_por_categoria`, `total_periodo` y `ultimos_gastos`.
+- Botón «Resumen del mes» en el menú y comando `/mes [AAAA-MM]`: total del mes, promedio por día y total por categoría con su porcentaje, más un gráfico de barras hecho con matplotlib.
+- Consultas `total_por_categoria` y `total_periodo` en `app/consultas.py`. `ultimos_gastos` acepta filtro por categoría y por fechas.
+- Dos frases de prueba nuevas que son preguntas, para revisar que no se tomen como gastos.
+
+### Cambiado
+
+- El intérprete marca si el mensaje es una pregunta (`es_pregunta`). Una pregunta nunca se guarda como gasto, aunque nombre montos.
+- Nueva dependencia: `matplotlib`. Hay que reconstruir la imagen de Docker.
+
 ## 2.1.0 - 2026-12-24
 
 ### Agregado

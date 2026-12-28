@@ -27,7 +27,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 def test_el_archivo_de_frases_es_valido():
     hoy, categorias, frases = cargar_frases(RAIZ / "evaluacion" / "frases.json")
     assert hoy == date(2026, 12, 24)
-    assert len(frases) == 30
+    assert len(frases) == 32
     assert "Transporte" in categorias
     assert any(not f["es_gasto"] for f in frases)
 
@@ -80,7 +80,7 @@ class ClienteFalso:
 
 
 def respuesta(**campos):
-    base = dict(es_gasto=True, monto=20000, categoria="Cena", categoria_nueva=None, descripcion=None,
+    base = dict(es_gasto=True, es_pregunta=False, monto=20000, categoria="Cena", categoria_nueva=None, descripcion=None,
                 fecha=date(2026, 12, 24))
     base.update(campos)
     parsed = formato_de_respuesta(("Cena", "Antojo"))(**base)

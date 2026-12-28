@@ -107,12 +107,22 @@ async def guardar_gasto(
     return gasto
 
 
-async def ultimos_gastos(session: AsyncSession, telegram_user_id: int, limite: int) -> list[Gasto]:
-    consulta = (
-        select(Gasto)
-        .where(Gasto.telegram_user_id == telegram_user_id)
-        .order_by(Gasto.fecha.desc(), Gasto.id.desc())
-        .limit(limite)
-    )
+async def ultimos_gastos(
+    session: AsyncSession,
+    telegram_user_id: int,
+    limite: int,
+    categoria_id: int | None = None,
+    desde: date | None = None,
+    hasta: date | None = None,
+) -> list[Gasto]:
+    """Los gastos más recientes, si se quiere de una categoría o entre dos fechas (incluidas)."""
+    consulta = select(Gasto).where(Gasto.telegram_user_id == telegram_user_id)
+    if categoria_id is not None:
+        consulta = consulta.where(Gasto.categoria_id == categoria_id)
+    if desde is not None:
+        consulta = consulta.where(Gasto.fecha >= desde)
+    if hasta is not None:
+        consulta = consulta.where(Gasto.fecha <= hasta)
+    consulta = consulta.order_by(Gasto.fecha.desc(), Gasto.id.desc()).limit(limite)
     resultado = await session.scalars(consulta)
     return list(resultado)
