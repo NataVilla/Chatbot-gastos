@@ -2,8 +2,9 @@
 
 from functools import lru_cache
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 from app.interprete import ESFUERZO_POR_DEFECTO, ESFUERZOS
 
@@ -22,6 +23,15 @@ def normalizar_database_url(url: str) -> str:
     return url
 
 
+def cambiar_nombre_de_base(url: str, nombre: str) -> str:
+    """La misma conexión, pero a otra base del mismo servidor.
+
+    En Railway el bot de demo usa el mismo PostgreSQL que el bot real, con su propia base:
+    DATABASE_URL=${{Postgres.DATABASE_URL}} y NOMBRE_BASE=gastos_demo.
+    """
+    return make_url(url).set(database=nombre).render_as_string(hide_password=False)
+
+
 class DatabaseSettings(BaseSettings):
     """Solo lo que necesita la base de datos. Alembic usa esta clase, así las
     migraciones no dependen del token de Telegram."""
@@ -29,11 +39,30 @@ class DatabaseSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str
+    # Opcional: usa otra base del mismo servidor en lugar de la que trae DATABASE_URL.
+    nombre_base: str | None = None
 
     @field_validator("database_url")
     @classmethod
     def con_driver_async(cls, value: str) -> str:
         return normalizar_database_url(value.strip())
+
+    @field_validator("nombre_base", mode="before")
+    @classmethod
+    def nombre_base_valido(cls, value):
+        if value is None or (isinstance(value, str) and value.strip() == ""):
+            return None
+        value = value.strip()
+        # Solo letras minúsculas, números y guion bajo: así el nombre sirve tal cual en SQL.
+        if not all(c.islower() or c.isdigit() or c == "_" for c in value) or not value[0].isalpha():
+            raise ValueError("NOMBRE_BASE debe empezar con letra y tener solo minúsculas, números o _")
+        return value
+
+    @model_validator(mode="after")
+    def usar_nombre_base(self):
+        if self.nombre_base:
+            self.database_url = cambiar_nombre_de_base(self.database_url, self.nombre_base)
+        return self
 
 
 class ClaudeSettings(BaseSettings):
@@ -73,10 +102,24 @@ class Settings(DatabaseSettings, ClaudeSettings):
     allowed_user_id: int | None = None
     webhook_url: str | None = None
     webhook_secret: str | None = None
+    # Railway la pone sola cuando el servicio tiene dominio público (sin https://).
+    # Si WEBHOOK_URL está vacía, se usa esta.
+    railway_public_domain: str | None = None
     # Zona horaria con la que se calcula la fecha de cada gasto.
     timezone: str = "America/Bogota"
 
-    @field_validator("allowed_user_id", "webhook_url", "webhook_secret", mode="before")
+    # --- Bot de demo (entrega 5) ---
+    # True: el bot le responde a cualquiera, cada persona ve solo sus gastos y arranca con
+    # gastos inventados. No se pueden crear categorías y Claude tiene un tope diario.
+    modo_demo: bool = False
+    # Mensajes al día que cada persona puede mandarle a Claude en la demo.
+    demo_limite_por_persona: int = 20
+    # Mensajes al día a Claude sumando a todas las personas de la demo.
+    demo_limite_total: int = 150
+
+    @field_validator(
+        "allowed_user_id", "webhook_url", "webhook_secret", "railway_public_domain", mode="before"
+    )
     @classmethod
     def vacio_es_none(cls, value):
         # En el .env una variable vacía llega como "", la tratamos como "no definida".
@@ -84,11 +127,21 @@ class Settings(DatabaseSettings, ClaudeSettings):
             return None
         return value
 
+    @field_validator("demo_limite_por_persona", "demo_limite_total")
+    @classmethod
+    def limite_no_negativo(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("Los límites de la demo no pueden ser negativos")
+        return value
+
     @property
     def full_webhook_url(self) -> str | None:
-        if not self.webhook_url:
+        base = self.webhook_url
+        if not base and self.railway_public_domain:
+            base = "https://" + self.railway_public_domain.strip().removeprefix("https://")
+        if not base:
             return None
-        return self.webhook_url.rstrip("/") + WEBHOOK_PATH
+        return base.rstrip("/") + WEBHOOK_PATH
 
 
 @lru_cache

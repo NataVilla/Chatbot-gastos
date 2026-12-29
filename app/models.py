@@ -81,3 +81,20 @@ class Gasto(Base):
 
     def __repr__(self) -> str:
         return f"Gasto(id={self.id}, monto={self.monto}, categoria_id={self.categoria_id}, fecha={self.fecha})"
+
+
+class UsoClaude(Base):
+    """Cuántos mensajes le mandó cada persona a Claude cada día. Solo lo usa el bot de demo,
+    para poner un tope diario y que nadie gaste el saldo de la API.
+
+    Vive en la base (no en memoria) porque en Railway el servicio se duerme y al despertar
+    arranca de cero: un contador en memoria se borraría cada vez."""
+
+    __tablename__ = "uso_claude"
+
+    fecha: Mapped[date] = mapped_column(Date, primary_key=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    mensajes: Mapped[int] = mapped_column(default=0, server_default="0")
+
+    def __repr__(self) -> str:
+        return f"UsoClaude(fecha={self.fecha}, telegram_user_id={self.telegram_user_id}, mensajes={self.mensajes})"

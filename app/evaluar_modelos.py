@@ -4,11 +4,13 @@ OJO: cada frase es una llamada real a la API y gasta saldo de tu cuenta (centavo
 Antes de empezar, el script muestra cuánto costaría más o menos y te pregunta si sigue.
 
 Uso (dentro de Docker):
-    docker compose run --rm bot python -m app.evaluar_modelos claude-haiku-5-5 claude-sonnet-5-6
+    docker compose run --rm bot python -m app.evaluar_modelos claude-haiku-5-5 claude-opus-5-5
 
 Opciones:
     --archivo RUTA   archivo de frases (por defecto evaluacion/frases.json)
     --esfuerzo NIVEL low, medium o high (por defecto, CLAUDE_EFFORT del .env)
+    --guardar RUTA   además, escribe la tabla de resultados en Markdown (para el README),
+                     por ejemplo evaluacion/resultados.md
     --si             no preguntar antes de empezar
 """
 
@@ -29,10 +31,12 @@ from app.interprete import ESFUERZOS, InterpretacionFallida, Interprete, NoEsGas
 ARCHIVO_POR_DEFECTO = Path("evaluacion/frases.json")
 
 # Dólares por millón de tokens (entrada, salida), de la página de precios de Anthropic
-# (platform.claude.com/docs/en/about-claude/pricing) el 24/12/2026. Revísala si pasó tiempo.
+# (platform.claude.com/docs/en/about-claude/pricing), revisada el 29/12/2026. Revísala si pasó tiempo.
 PRECIOS = {
     "claude-haiku-5-5": (Decimal("0.10"), Decimal("0.50")),
     "claude-sonnet-5-6": (Decimal("2"), Decimal("10")),
+    "claude-opus-5-5": (Decimal("4"), Decimal("20")),
+    "claude-opus-5-6": (Decimal("4"), Decimal("20")),
 }
 # Tokens aproximados por frase, para estimar el costo antes de empezar.
 ENTRADA_ESTIMADA = 1000
@@ -53,6 +57,8 @@ class Resultado:
     tokens_salida: int = 0
     segundos: float = 0.0
     respuestas: int = 0
+    # Frases que sí son gastos: sobre ellas se cuentan monto, categoría y fecha.
+    monto_ok_posibles: int = 0
     fallos: list[str] = field(default_factory=list)
 
     def costo(self) -> Decimal | None:
@@ -131,6 +137,7 @@ async def evaluar_modelo(
     resultado = Resultado(modelo=modelo)
     for numero, esperado in enumerate(frases, start=1):
         resultado.total += 1
+        resultado.monto_ok_posibles += bool(esperado["es_gasto"])
         try:
             obtenido = await interprete.interpretar(esperado["frase"], categorias, hoy)
             sumar_uso(resultado, obtenido.uso)
@@ -178,6 +185,35 @@ def imprimir(resultado: Resultado) -> None:
         print("\n".join(resultado.fallos))
 
 
+def porcentaje(parte: int, total: int) -> str:
+    return f"{100 * parte / total:.0f} %" if total else "-"
+
+
+def tabla_markdown(resultados: list[Resultado], esfuerzo: str, hoy: date, archivo: Path) -> str:
+    """Los resultados como tabla de Markdown, lista para pegar en el README."""
+    lineas = [
+        f"Frases de `{archivo.as_posix()}`, esfuerzo `{esfuerzo}`, fecha de referencia {hoy.isoformat()}.",
+        "",
+        "| Modelo | Aciertos completos | Gasto o no | Monto | Categoría | Fecha | Tiempo por frase | Costo de la prueba |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in resultados:
+        gastos = r.monto_ok_posibles
+        tiempo = f"{r.segundos / r.respuestas:.1f} s" if r.respuestas else "-"
+        costo = r.costo()
+        lineas.append(
+            f"| `{r.modelo}` | {r.aciertos} de {r.total} ({porcentaje(r.aciertos, r.total)}) "
+            f"| {r.gasto_ok} de {r.total} | {r.monto_ok} de {gastos} | {r.categoria_ok} de {gastos} "
+            f"| {r.fecha_ok} de {gastos} | {tiempo} | {f'USD {costo:.4f}' if costo is not None else '-'} |"
+        )
+    lineas.append("")
+    lineas.append(
+        "Un acierto completo es distinguir bien si la frase es un gasto y, si lo es, sacar bien "
+        "el monto, la categoría y la fecha."
+    )
+    return "\n".join(lineas) + "\n"
+
+
 async def principal(argumentos: argparse.Namespace) -> int:
     ajustes = ClaudeSettings()
     if not ajustes.clave_claude:
@@ -208,6 +244,11 @@ async def principal(argumentos: argparse.Namespace) -> int:
         resultados.append(await evaluar_modelo(cliente, modelo, esfuerzo, hoy, categorias, frases))
     for resultado in resultados:
         imprimir(resultado)
+    if argumentos.guardar:
+        argumentos.guardar.write_text(
+            tabla_markdown(resultados, esfuerzo, hoy, argumentos.archivo), encoding="utf-8"
+        )
+        print(f"\nGuardé la tabla de resultados en {argumentos.guardar}.")
     return 0
 
 
@@ -216,6 +257,7 @@ def leer_argumentos(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("modelos", nargs="+", help="por ejemplo claude-haiku-5-5 claude-sonnet-5-6")
     parser.add_argument("--archivo", type=Path, default=ARCHIVO_POR_DEFECTO)
     parser.add_argument("--esfuerzo", choices=ESFUERZOS)
+    parser.add_argument("--guardar", type=Path, help="archivo Markdown para la tabla de resultados")
     parser.add_argument("--si", action="store_true", help="no preguntar antes de empezar")
     return parser.parse_args(argv)
 

@@ -137,3 +137,27 @@ async def test_si_no_confirma_no_llama_a_la_api(monkeypatch, capsys):
     salida = capsys.readouterr().out
     assert "Costo aproximado total: USD" in salida
     assert "no hice ninguna llamada" in salida
+
+
+def test_costo_estimado_de_opus():
+    # 32 frases × (1000 × 4 + 300 × 20) por millón = USD 0,32 como mucho.
+    assert costo_estimado("claude-opus-5-5", 32) == Decimal("0.32")
+
+
+async def test_guarda_la_tabla_de_resultados(monkeypatch, tmp_path, capsys):
+    from app.evaluar_modelos import tabla_markdown
+
+    frases = [
+        {"frase": "cena 20 mil", "es_gasto": True, "monto": 20000, "categoria": "Cena", "fecha": "2026-12-24"},
+        {"frase": "hola", "es_gasto": False},
+    ]
+    cliente = ClienteFalso([respuesta(), respuesta(es_gasto=False, monto=None)])
+    r = await evaluar_modelo(cliente, "claude-haiku-5-5", "low", date(2026, 12, 24), ["Cena", "Antojo"], frases)
+    tabla = tabla_markdown([r], "low", date(2026, 12, 24), Path("evaluacion/frases.json"))
+    assert "| `claude-haiku-5-5` | 2 de 2 (100 %) | 2 de 2 | 1 de 1 | 1 de 1 | 1 de 1 |" in tabla
+    assert "USD 0.0004" in tabla
+
+
+def test_argumento_guardar():
+    argumentos = leer_argumentos(["claude-haiku-5-5", "--guardar", "evaluacion/resultados.md"])
+    assert argumentos.guardar == Path("evaluacion/resultados.md")

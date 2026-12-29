@@ -1,8 +1,20 @@
 # Chatbot de gastos personales
 
+[![Pruebas](https://github.com/NataVilla/chatbot-gastos/actions/workflows/pruebas.yml/badge.svg)](https://github.com/TU_USUARIO/chatbot-gastos/actions/workflows/pruebas.yml)
+
 Bot de Telegram para registrar y consultar mis gastos del día a día. Proyecto de portafolio construido por entregas.
 
-**Versión 2.2 (esta):** le preguntas por tus gastos («¿cuánto gasté en almuerzos este mes?», «¿en qué se me fue la plata la semana pasada?») y Claude responde con cifras sacadas de la base, usando tres consultas como herramientas. El botón «Resumen del mes» (o `/mes`) envía el total del mes por categoría con un gráfico de barras hecho con matplotlib.
+## Pruébalo
+
+- **Bot de demo:** [@TU_BOT_DEMO](https://t.me/TU_BOT_DEMO). Arranca con gastos inventados de este mes y del anterior; cada persona ve solo los suyos y con `/reiniciar` vuelve a empezar.
+- **Video:** _(aquí va el video del bot)_
+
+<!-- Para poner el video: en GitHub, edita este README, arrastra el archivo .mp4 (máximo 10 MB en cuentas gratis)
+     justo debajo de esta línea y guarda. GitHub sube el video y escribe el enlace solo. -->
+
+**Versión 2.3 (esta):** el bot queda en línea en Railway con su PostgreSQL, recibiendo los mensajes por webhook. Las pruebas corren solas en GitHub Actions en cada push, con SQLite y con PostgreSQL. Al arrancar, la app crea la base si falta y aplica las migraciones. Hay un bot de demo abierto, con gastos inventados y un tope diario de mensajes a Claude, y una medición del acierto del intérprete con 32 frases de prueba.
+
+**Versión 2.2:** le preguntas por tus gastos («¿cuánto gasté en almuerzos este mes?», «¿en qué se me fue la plata la semana pasada?») y Claude responde con cifras sacadas de la base, usando tres consultas como herramientas. El botón «Resumen del mes» (o `/mes`) envía el total del mes por categoría con un gráfico de barras hecho con matplotlib.
 
 **Versión 2.1:** le escribes el gasto como lo dirías («gasté 20 mil en el bus», «ayer mercado 85.500», «dos lucas de tinto») y la API de Claude lo entiende: monto, categoría de tu lista, descripción y fecha. Antes de guardar, el bot muestra lo que entendió y tú confirmas con un botón. Nada se guarda sin tu toque.
 
@@ -11,6 +23,12 @@ Bot de Telegram para registrar y consultar mis gastos del día a día. Proyecto 
 **Versión 1.0:** el bot recibe mensajes por webhook en una app FastAPI, corre en Docker, responde solo a mi cuenta de Telegram y guarda gastos en PostgreSQL con `/gasto` y `/ultimos`.
 
 Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
+
+## Precisión del intérprete
+
+Medida con las 32 frases de [`evaluacion/frases.json`](evaluacion/frases.json) (gastos escritos como se habla y algunas frases que no son gastos), con `python -m app.evaluar_modelos`:
+
+_(aquí va la tabla de `evaluacion/resultados.md`)_
 
 ## Tecnologías
 
@@ -21,7 +39,8 @@ Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
 - matplotlib para el gráfico del mes
 - pydantic-settings para la configuración
 - Docker y docker-compose
-- pytest
+- pytest y GitHub Actions (integración continua)
+- Railway (despliegue, con PostgreSQL)
 
 ## Cómo funciona
 
@@ -33,7 +52,8 @@ Telegram ──POST /webhook/telegram──▶ FastAPI ──▶ python-telegram
 - Telegram envía cada mensaje a `/webhook/telegram` con el header `X-Telegram-Bot-Api-Secret-Token`. Si el secreto no coincide con `WEBHOOK_SECRET`, la app responde 403.
 - Al arrancar, la app registra el webhook en Telegram usando `WEBHOOK_URL`.
 - Los mensajes y comandos de cualquier otra cuenta se ignoran. El comando `/miid` responde a cualquiera con su propio ID, para configurar el bot por primera vez.
-- `GET /health` sirve para revisar que la app está viva.
+- `GET /health` sirve para revisar que la app está viva. Railway lo usa para saber que el despliegue quedó bien.
+- En Railway corren tres servicios en un mismo proyecto: el bot personal, el bot de demo y un PostgreSQL. Los dos bots usan la misma imagen de Docker y el mismo servidor de base de datos, cada uno con su propia base.
 - Un mensaje escrito que no es del menú ni un comando va a la API de Claude, que devuelve los datos del gasto en un formato fijo. El bot los muestra con botones y solo guarda cuando tocas «Guardar».
 - Si el mensaje es una pregunta sobre tus gastos, va a una segunda llamada a Claude con tres herramientas de consulta. Claude pide la consulta que necesita, el bot la corre en PostgreSQL (solo con tus gastos) y Claude escribe la respuesta con esas cifras:
 
@@ -197,7 +217,13 @@ Reglas del formato:
 - **Herramientas estrictas (`strict: true`).** La API obliga a que cada llamada cumpla el esquema: fechas `AAAA-MM-DD` y la categoría como lista cerrada de la tabla `categorias` o `null`. Las llamadas solo se corren si `stop_reason` es `tool_use`, y el ciclo se corta después de 5 vueltas.
 - **Primero se decide si es gasto o pregunta.** El intérprete de la versión 2.1 ahora también marca `es_pregunta`. Así «¿gasté más de 50 mil en mercado?» no se toma como un gasto de $50.000.
 - **Gráfico con `Figure`, sin `pyplot`.** `matplotlib.figure.Figure` no abre ventanas ni guarda estado global, y se dibuja en otro hilo (`asyncio.to_thread`) para que el bot siga atendiendo mientras tanto. Barras horizontales de un solo color, ordenadas de mayor a menor, con el valor escrito al final de cada barra para no tener que leer el eje.
-- **Migraciones con un comando, no al arrancar.** Así se ve claro cuándo cambia la base. En Railway (entrega 5) se puede correr el mismo comando antes de cada despliegue.
+- **Migraciones al arrancar (desde la versión 2.3).** `python -m app.arranque` espera a la base, la crea si falta, aplica las migraciones pendientes y luego levanta uvicorn. Así Railway no necesita ningún comando aparte, y los dos bots (personal y demo) quedan siempre con su base al día. Si una migración falla, la app no arranca, el despliegue no pasa la revisión de salud y Railway deja activa la versión anterior. Cuando no hay migraciones pendientes, el paso tarda menos de un segundo.
+- **Webhook en Railway, no polling.** En el plan Free, Railway duerme un servicio que lleva de 5 a 10 minutos sin tráfico de salida, y lo despierta con la siguiente petición. Con webhook el bot no hace nada mientras nadie le escribe, así que se duerme y no gasta crédito; cuando Telegram envía un mensaje, el servicio despierta. En polling el bot le preguntaría a Telegram todo el tiempo y nunca se dormiría. El primer mensaje después de un rato tarda unos segundos más, y si esa primera petición falla, Telegram la reintenta sola.
+- **Sin conexiones abiertas esperando (`NullPool`).** Railway cuenta una conexión abierta a la base como actividad y no duerme el servicio. Por eso la app abre una conexión para cada consulta y la cierra al terminar, en lugar de guardar un grupo de conexiones abiertas. Por la red privada de Railway eso tarda unos milisegundos.
+- **Una base por bot en el mismo PostgreSQL.** El plan Free permite 3 servicios por proyecto. El bot de demo usa `NOMBRE_BASE=gastos_demo` para tener su propia base en el mismo servidor, así sus datos inventados nunca se mezclan con los gastos reales.
+- **Demo abierta, pero con límites.** Con `MODO_DEMO=true` el bot le responde a cualquiera, solo en chats privados. Cada persona ve solo sus gastos (todas las consultas ya filtraban por `telegram_user_id`). No se pueden crear categorías, porque la tabla `categorias` es compartida y alguien podría llenarla de nombres. Claude tiene un tope diario por persona y otro total, guardados en la tabla `uso_claude` y no en memoria, porque en Railway el servicio se duerme y al despertar arranca de cero. El mensaje se cuenta antes de llamar a la API, así el tope se respeta aunque la llamada falle.
+- **Gastos inventados repetibles.** Los gastos de la demo salen de plantillas (por ejemplo, almuerzo entre semana de $14.000 a $26.000) con una semilla por persona: la misma persona siempre recibe los mismos gastos y las pruebas no dependen del azar.
+- **CI con SQLite y con PostgreSQL.** GitHub Actions corre todas las pruebas dos veces: con SQLite, que es rápido, y con PostgreSQL 17 como servicio, que es la base de verdad. También construye la imagen de Docker, para enterarse antes de desplegar si el `Dockerfile` se rompió.
 
 ## Configuración
 
@@ -222,6 +248,10 @@ Reglas del formato:
    | `ANTHROPIC_API_KEY` | Clave de la API de Claude (ver abajo). Vacía: el bot funciona igual, sin entender frases. |
    | `CLAUDE_MODEL` | Modelo que lee las frases, por ejemplo `claude-haiku-5-5` o `claude-sonnet-5-6`. |
    | `CLAUDE_EFFORT` | Cuánto piensa el modelo: `low` (por defecto), `medium` o `high`. |
+   | `NOMBRE_BASE` | Opcional. Usa otra base del mismo servidor en lugar de la de `DATABASE_URL`. Si no existe, se crea al arrancar. La usa el bot de demo en Railway. |
+   | `MODO_DEMO` | `true` para el bot de demo: le responde a cualquiera y arranca con gastos inventados. Por defecto `false`. |
+   | `DEMO_LIMITE_POR_PERSONA` | En la demo, mensajes al día que cada persona puede mandarle a Claude. Por defecto `20`. Una pregunta cuenta como dos. `0` apaga Claude en la demo. |
+   | `DEMO_LIMITE_TOTAL` | En la demo, mensajes a Claude al día sumando a todas las personas. Por defecto `150`. |
 
    El `.env` está en `.gitignore`: nunca se sube al repositorio.
 
@@ -247,12 +277,14 @@ La clave va solo en el `.env`, que está en `.gitignore`. Nunca la pongas en el 
 
 ```bash
 docker compose build
-docker compose run --rm bot python -m app.evaluar_modelos claude-haiku-5-5 claude-sonnet-5-6
+docker compose run --rm -v ./evaluacion:/code/evaluacion bot python -m app.evaluar_modelos claude-haiku-5-5 claude-opus-5-5 --guardar evaluacion/resultados.md
 ```
 
-Antes de empezar, el script muestra cuánto costaría más o menos y pregunta si sigue. Al final muestra, por modelo, cuántas frases acertó completas, los aciertos de monto, categoría y fecha, el tiempo promedio, los tokens y su costo, y las frases que falló.
+`-v ./evaluacion:/code/evaluacion` comparte la carpeta `evaluacion` con el contenedor: el script lee tus frases sin reconstruir la imagen y la tabla de resultados queda en tu computador.
 
-Cada frase es una llamada real a la API y se descuenta de tu saldo. Con los precios del 24/12/2026 (Haiku 5.5: USD 0,10 y 0,50 por millón de tokens de entrada y salida; Sonnet 5.6: USD 2 y 10), las 32 frases con los dos modelos cuestan alrededor de USD 0,15. Tres de las frases son preguntas («¿cuánto llevo en almuerzos?»): el modelo debe reconocerlas como no gasto.
+Antes de empezar, el script muestra cuánto costaría más o menos y pregunta si sigue. Al final muestra, por modelo, cuántas frases acertó completas, los aciertos de monto, categoría y fecha, el tiempo promedio, los tokens y su costo, y las frases que falló. Con `--guardar` escribe además la tabla en Markdown, lista para pegar en este README.
+
+Cada frase es una llamada real a la API y se descuenta de tu saldo. Precios revisados el 29/12/2026, en dólares por millón de tokens de entrada y salida: Haiku 5.5, 0,10 y 0,50; Sonnet 5.6, 2 y 10; Opus 5.5, 4 y 20. Las 32 frases cuestan alrededor de USD 0,01 con Haiku y USD 0,30 con Opus. Tres de las frases son preguntas («¿cuánto llevo en almuerzos?»): el modelo debe reconocerlas como no gasto.
 
 ## Correrlo en desarrollo (polling, sin dominio)
 
@@ -266,6 +298,8 @@ docker compose up -d db                           # levanta PostgreSQL en segund
 docker compose run --rm bot alembic upgrade head  # crea o actualiza las tablas
 docker compose run --rm bot python -m app.polling # corre el bot
 ```
+
+`docker compose up` también sirve: al arrancar, la app aplica sola las migraciones que falten.
 
 Los datos quedan en el volumen `datos_postgres`, así que no se pierden al apagar o reconstruir. Para apagar la base: `docker compose down` (sin `-v`, que borraría el volumen con los gastos).
 
@@ -281,7 +315,7 @@ python -m app.polling
 
 Escríbele `/start` y prueba los botones. Detén el bot con `Ctrl+C`.
 
-> Al iniciar en polling se borra el webhook que hubiera registrado. Cuando vuelvas al modo webhook, la app lo registra otra vez al arrancar.
+> Al iniciar en polling se borra el webhook que hubiera registrado. Si el bot ya está en Railway, deja de recibir mensajes allá hasta que reinicies el servicio en Railway (**Restart**), que vuelve a registrar el webhook. Para no pisarlo, crea en @BotFather un tercer bot solo para pruebas y usa su token en tu `.env` local.
 
 > Si ya tienes otro PostgreSQL usando el puerto 5432 en tu computador, pon `POSTGRES_HOST_PORT=5433` en el `.env`.
 
@@ -291,6 +325,9 @@ Las migraciones de Alembic están en `migrations/versions/`:
 
 - `0001` crea la tabla `gastos` (versión 1).
 - `0002` crea la tabla `categorias` con las cuatro fijas y pasa los gastos que ya existían a esa tabla, sin borrar ninguno. Cada categoría escrita a mano se une con la igual (`almuerzo` queda en Almuerzo) o se crea como nueva (`comida` queda en una categoría Comida). Después cambia la columna de texto `gastos.categoria` por `gastos.categoria_id`.
+- `0003` crea la tabla `uso_claude`, que cuenta los mensajes a Claude por persona y por día. Solo la usa el bot de demo; en el bot personal queda vacía.
+
+Desde la versión 2.3 la app aplica las migraciones pendientes al arrancar (`python -m app.arranque`, el comando de la imagen de Docker). Los comandos de abajo siguen sirviendo para revisarlas o deshacerlas a mano.
 
 ```bash
 docker compose run --rm bot alembic upgrade head   # aplicar las pendientes
@@ -333,7 +370,55 @@ Telegram necesita una URL pública con HTTPS. En local la forma más simple es u
 
 3. Pon esa URL en `WEBHOOK_URL` dentro del `.env` y reinicia la app (`Ctrl+C` y otra vez `docker compose up`). En los logs verás `Webhook registrado en …`.
 
-La URL del túnel cambia cada vez que lo abres, así que repite el paso 3 cuando eso pase. En la entrega 5 el bot quedará desplegado en Railway con una URL fija.
+La URL del túnel cambia cada vez que lo abres, así que repite el paso 3 cuando eso pase. En Railway la URL es fija (siguiente sección).
+
+## Desplegar en Railway
+
+El bot personal, el bot de demo y PostgreSQL caben en el plan Free de Railway: un proyecto con hasta 3 servicios y USD 5 de uso al mes, sin tarjeta. Los servicios se duermen cuando nadie les escribe, así que gastan poco. Si se acaba el crédito del mes, los servicios se detienen hasta el mes siguiente; no se cobra nada.
+
+Necesitas el repositorio en GitHub y tu cuenta de Railway. Las claves van solo en las variables de Railway, nunca en el repositorio.
+
+1. **Proyecto y base.** En Railway crea un proyecto nuevo y, en el lienzo del proyecto, toca **+ New** y agrega PostgreSQL. Queda un servicio llamado `Postgres`.
+2. **Servicio del bot.** En el mismo proyecto toca **+ New** → **GitHub Repo** y elige `chatbot-gastos`. Railway encuentra el `Dockerfile` y construye la imagen sola.
+3. **Variables del bot.** En el servicio, pestaña **Variables**, agrega:
+
+   | Variable | Valor |
+   |---|---|
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (Railway la reemplaza por la conexión privada a la base) |
+   | `TELEGRAM_BOT_TOKEN` | El token de tu bot personal |
+   | `ALLOWED_USER_ID` | Tu ID de Telegram |
+   | `WEBHOOK_SECRET` | Un secreto nuevo (`python -c "import secrets; print(secrets.token_urlsafe(32))"`) |
+   | `ANTHROPIC_API_KEY` | Una clave de la API creada solo para Railway |
+   | `CLAUDE_MODEL` | `claude-haiku-5-5` |
+   | `TIMEZONE` | `America/Bogota` |
+
+4. **Dominio público.** En **Settings** → **Networking** → **Public Networking**, toca **Generate Domain**. Railway pone el dominio en la variable `RAILWAY_PUBLIC_DOMAIN` y la app lo usa para registrar el webhook, así que `WEBHOOK_URL` puede quedar vacía.
+5. **Revisión de salud y sueño.** En **Settings** → **Deploy**, pon `/health` en **Healthcheck Path** y revisa que **Serverless** esté encendido (**Enable Serverless**), para que el bot se duerma cuando nadie le escribe.
+6. **Despliegue.** Railway despliega solo con cada push a la rama principal. En los logs del servicio verás `Base lista: migraciones al día.` y `Webhook registrado en https://…/webhook/telegram`. Escríbele `/start` a tu bot.
+
+Railway pone la variable `PORT` y la app escucha en ella. La conexión entre el bot y la base va por la red privada del proyecto, sin salir a internet.
+
+### El bot de demo
+
+1. En @BotFather crea otro bot (`/newbot`) para la demo y guarda su token.
+2. En el proyecto de Railway toca **+ New** → **GitHub Repo** y elige otra vez `chatbot-gastos`. Es el tercer servicio; ponle un nombre como `bot-demo` en **Settings**.
+3. Variables del bot de demo:
+
+   | Variable | Valor |
+   |---|---|
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
+   | `NOMBRE_BASE` | `gastos_demo` (la app la crea al primer arranque) |
+   | `MODO_DEMO` | `true` |
+   | `TELEGRAM_BOT_TOKEN` | El token del bot de demo |
+   | `WEBHOOK_SECRET` | Otro secreto nuevo, distinto al del bot personal |
+   | `ANTHROPIC_API_KEY` | Una clave de un espacio de trabajo con tope de gasto (ver abajo) |
+   | `CLAUDE_MODEL` | `claude-haiku-5-5` |
+   | `DEMO_LIMITE_POR_PERSONA` | `20` (o menos) |
+   | `DEMO_LIMITE_TOTAL` | `150` (o menos) |
+
+4. Genera su dominio, pon `/health` en **Healthcheck Path** y enciende **Serverless**, como en el bot personal.
+
+**Cuidar el saldo de la API en la demo.** Cualquiera puede escribirle al bot de demo, así que conviene una clave aparte con su propio tope. En la Consola de Claude, en **Workspaces** (`platform.claude.com/settings/workspaces`), crea un espacio de trabajo `demo` y crea la clave dentro de él. Luego en **Spend limits** (`platform.claude.com/spending/spend-limits`), en **Workspace limits**, elige `demo` y pon un **Monthly spend limit** bajo, por ejemplo USD 1. Con Haiku un gasto escrito cuesta alrededor de USD 0,0002 y una pregunta alrededor de USD 0,001, así que los topes del bot (150 mensajes al día) y el del espacio de trabajo se cuidan entre sí.
 
 ## Pruebas
 
@@ -342,7 +427,9 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Las pruebas no usan la red, ni un token real de Telegram, ni la API de Claude: un intérprete y un cliente de Anthropic falsos reemplazan a Claude. Revisan los totales por categoría y por periodo, el resumen del mes y su gráfico, `/mes` y su botón, el ciclo de herramientas (una o varias llamadas, errores de entrada, respuestas que no terminaron bien, el tope de vueltas), que las herramientas solo vean los gastos de su dueño, el formato que se le pide a Claude, la revisión de su respuesta, el mensaje de cada error de la API, la confirmación con botones (guardar, cambiar categoría o monto, crear la categoría sugerida, cancelar y botones viejos), el script de evaluación,  el webhook, el filtro por usuario, el registro completo con botones (pasando por la `Application` real de python-telegram-bot), la creación de categorías y las sugerencias por ortografía, `/gasto` y `/ultimos`, que las migraciones suban, bajen y coincidan con los modelos, que la migración `0002` no pierda gastos, y que cada persona vea solo sus gastos.
+En GitHub las pruebas corren solas en cada push y en cada pull request ([`.github/workflows/pruebas.yml`](.github/workflows/pruebas.yml)): una vez con SQLite, otra con PostgreSQL 17 y, aparte, se construye la imagen de Docker. El resultado sale en la pestaña **Actions** del repositorio y en la insignia al inicio de este README.
+
+Las pruebas no usan la red, ni un token real de Telegram, ni la API de Claude. También revisan el modo demo (gastos inventados, `/reiniciar`, que no se creen categorías, el tope diario de Claude por persona y total, y que no responda en grupos), el arranque (migraciones, creación de la base y el puerto de Railway) y la configuración para Railway: un intérprete y un cliente de Anthropic falsos reemplazan a Claude. Revisan los totales por categoría y por periodo, el resumen del mes y su gráfico, `/mes` y su botón, el ciclo de herramientas (una o varias llamadas, errores de entrada, respuestas que no terminaron bien, el tope de vueltas), que las herramientas solo vean los gastos de su dueño, el formato que se le pide a Claude, la revisión de su respuesta, el mensaje de cada error de la API, la confirmación con botones (guardar, cambiar categoría o monto, crear la categoría sugerida, cancelar y botones viejos), el script de evaluación,  el webhook, el filtro por usuario, el registro completo con botones (pasando por la `Application` real de python-telegram-bot), la creación de categorías y las sugerencias por ortografía, `/gasto` y `/ultimos`, que las migraciones suban, bajen y coincidan con los modelos, que la migración `0002` no pierda gastos, y que cada persona vea solo sus gastos.
 
 Por defecto usan SQLite en un archivo temporal, así que no necesitas PostgreSQL para correrlas. Para probarlas contra PostgreSQL, crea una base vacía solo para pruebas y define `TEST_DATABASE_URL`:
 
@@ -366,7 +453,10 @@ app/
   evaluar_modelos.py  # Compara modelos de Claude con las frases de prueba
   bot.py         # Menú con botones, registro paso a paso, comandos y filtro por usuario
   main.py        # App FastAPI y endpoint del webhook
+  arranque.py    # Prepara la base (la crea y la migra) y levanta uvicorn en $PORT
+  demo.py        # Bot de demo: gastos inventados y tope diario de Claude
   polling.py     # Modo de desarrollo sin webhook
+.github/workflows/pruebas.yml  # CI: pruebas en cada push
 migrations/    # Migraciones de Alembic
 evaluacion/    # Frases de prueba para comparar modelos
 tests/         # Pruebas con pytest
@@ -377,6 +467,7 @@ docker-compose.yml
 CHANGELOG.md
 ```
 
-## Próximas entregas
+## Ideas para después
 
-5. CI con GitHub Actions y despliegue en Railway.
+- Comparar con un PostgreSQL administrado y copias de seguridad automáticas.
+- Exponer las consultas (`app/consultas.py`) como rutas de FastAPI para otra app.

@@ -13,6 +13,7 @@ from app.bot import build_application
 from app.config import WEBHOOK_PATH, Settings, get_settings
 from app.db import crear_engine, crear_sesiones
 from app.consultor import crear_consultor
+from app.demo import Tope
 from app.interprete import crear_interprete
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -34,6 +35,8 @@ def create_app(settings: Settings | None = None, telegram_app: Application | Non
             zona_horaria=settings.timezone,
             interprete=crear_interprete(settings.clave_claude, settings.claude_model, settings.claude_effort),
             consultor=crear_consultor(settings.clave_claude, settings.claude_model, settings.claude_effort),
+            modo_demo=settings.modo_demo,
+            tope=Tope(settings.demo_limite_por_persona, settings.demo_limite_total),
         )
 
     if not settings.webhook_secret:
@@ -82,8 +85,15 @@ def create_app(settings: Settings | None = None, telegram_app: Application | Non
     return app
 
 
+_app: FastAPI | None = None
+
+
 def __getattr__(name: str):
     # Permite `uvicorn app.main:app` sin construir la app al importar el módulo en los tests.
+    # La app se construye una sola vez, aunque uvicorn la pida más de una.
+    global _app
     if name == "app":
-        return create_app()
+        if _app is None:
+            _app = create_app()
+        return _app
     raise AttributeError(name)

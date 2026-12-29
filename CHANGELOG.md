@@ -2,6 +2,24 @@
 
 Todos los cambios importantes del proyecto. El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y las versiones siguen [versionado semántico](https://semver.org/lang/es/).
 
+## 2.3.0 - 2026-12-29
+
+### Agregado
+
+- Integración continua con GitHub Actions (`.github/workflows/pruebas.yml`): en cada push y pull request corre todas las pruebas con SQLite y con PostgreSQL 17, y construye la imagen de Docker.
+- Despliegue en Railway: `python -m app.arranque` espera a la base, la crea si falta, aplica las migraciones pendientes y levanta uvicorn en el puerto `PORT` que pone Railway. Es el nuevo comando de la imagen de Docker.
+- Si `WEBHOOK_URL` está vacía, el webhook se registra con el dominio público que da Railway (`RAILWAY_PUBLIC_DOMAIN`).
+- Variable `NOMBRE_BASE` para usar otra base del mismo servidor. Así el bot de demo tiene su propia base en el mismo PostgreSQL.
+- Bot de demo con `MODO_DEMO=true`: le responde a cualquiera en chat privado, cada persona arranca con gastos inventados del mes anterior y del actual, y `/reiniciar` borra sus gastos y le pone otros inventados. En la demo no se crean categorías.
+- Tope diario de mensajes a Claude en la demo, por persona (`DEMO_LIMITE_POR_PERSONA`) y total (`DEMO_LIMITE_TOTAL`), guardado en la tabla nueva `uso_claude` (migración `0003`).
+- `python -m app.evaluar_modelos --guardar RUTA` escribe la tabla de resultados en Markdown para el README. Se agregaron los precios de Claude Opus 5.5 y Opus 5.6.
+
+### Cambiado
+
+- Las migraciones se aplican al arrancar la app (antes había que correr `alembic upgrade head` a mano). El comando sigue sirviendo.
+- La conexión a la base ya no deja conexiones abiertas esperando (`NullPool`), para que Railway pueda dormir el servicio cuando nadie escribe.
+- La app web se construye una sola vez al arrancar uvicorn (antes se construía dos veces).
+
 ## 2.2.0 - 2026-12-28
 
 ### Agregado

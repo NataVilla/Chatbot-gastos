@@ -46,6 +46,7 @@ from app.gastos import (
     ultimos_gastos,
 )
 from app.consultor import ConsultaFallida, Consultor, HerramientasDeLaBase
+from app.demo import Tope, TopeAlcanzado, preparar_persona, reiniciar_persona, reservar_mensaje
 from app.interprete import EsPregunta, GastoInterpretado, InterpretacionFallida, Interprete, NoEsGasto
 from app.models import Categoria, Gasto
 from app.resumen import grafico_png, resumen_del_mes, texto_resumen
@@ -93,6 +94,17 @@ ERROR_BASE_DE_DATOS = (
     "Tuve un problema con la base de datos y no pude completar eso. Intenta de nuevo en un momento."
 )
 CATEGORIA_NO_EXISTE = "Esa categoría ya no existe. Toca «Registrar gasto» para empezar de nuevo."
+BIENVENIDA_DEMO = (
+    "Hola, este es el bot de demo de un chatbot de gastos personales.\n\n"
+    "Te guardé gastos inventados del mes pasado y de este mes, para que veas cómo funciona. "
+    f"Toca «{BOTON_MES}» para ver el gráfico, «{BOTON_ULTIMOS}» para ver los más recientes "
+    f"o «{BOTON_REGISTRAR}» para guardar uno con botones.\n\n"
+    "También puedes escribir un gasto como lo dirías («gasté 20 mil en el bus») o preguntar "
+    "por tus gastos («¿cuánto gasté en almuerzos este mes?»).\n\n"
+    "Cada persona ve solo sus propios gastos. Lo que escribas se guarda en una base de prueba: "
+    "con /reiniciar lo borras y vuelves a los gastos inventados."
+)
+SIN_CATEGORIAS_NUEVAS = "En la demo no se crean categorías. Elige una de la lista."
 BOTONES_POR_FILA = 2
 
 # Datos que viajan en cada botón (callback_data). Telegram permite hasta 64 bytes.
@@ -109,10 +121,11 @@ MONTO, CATEGORIA, NUEVA_CATEGORIA, CONFIRMAR_PARECIDA, DESCRIPCION = range(5)
 BOTON_CANCELAR = InlineKeyboardButton("Cancelar", callback_data=CB_CANCELAR)
 
 
-def teclado_categorias(categorias: list[Categoria]) -> InlineKeyboardMarkup:
+def teclado_categorias(categorias: list[Categoria], permitir_nueva: bool = True) -> InlineKeyboardMarkup:
     botones = [InlineKeyboardButton(c.nombre, callback_data=f"{CB_CATEGORIA}{c.id}") for c in categorias]
     filas = [botones[i : i + BOTONES_POR_FILA] for i in range(0, len(botones), BOTONES_POR_FILA)]
-    filas.append([InlineKeyboardButton("Nueva categoría", callback_data=CB_NUEVA)])
+    if permitir_nueva:
+        filas.append([InlineKeyboardButton("Nueva categoría", callback_data=CB_NUEVA)])
     filas.append([BOTON_CANCELAR])
     return InlineKeyboardMarkup(filas)
 
@@ -125,6 +138,29 @@ def hoy(context: ContextTypes.DEFAULT_TYPE) -> date:
     return datetime.now(context.bot_data["zona_horaria"]).date()
 
 
+def es_demo(context: ContextTypes.DEFAULT_TYPE) -> bool:
+    return bool(context.bot_data.get("modo_demo"))
+
+
+async def hay_cupo_para_claude(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """En la demo, cuenta un mensaje a Claude y dice si todavía quedan por hoy.
+    Fuera de la demo no hay tope: siempre devuelve True."""
+    tope: Tope | None = context.bot_data.get("tope")
+    if tope is None:
+        return True
+    try:
+        async with sesiones_de(context)() as session:
+            await reservar_mensaje(session, update.effective_user.id, hoy(context), tope)
+    except TopeAlcanzado as error:
+        await update.message.reply_text(str(error), reply_markup=MENU)
+        return False
+    except SQLAlchemyError:
+        logger.exception("No se pudo revisar el tope de la demo")
+        await update.message.reply_text(ERROR_BASE_DE_DATOS, reply_markup=MENU)
+        return False
+    return True
+
+
 def confirmacion(guardado: Gasto) -> str:
     detalle = f" ({guardado.descripcion})" if guardado.descripcion else ""
     return (
@@ -133,14 +169,15 @@ def confirmacion(guardado: Gasto) -> str:
     )
 
 
-def mensaje_categoria_desconocida(texto: str, categorias: list[Categoria]) -> str:
+def mensaje_categoria_desconocida(texto: str, categorias: list[Categoria], demo: bool = False) -> str:
     lineas = [f"No tengo la categoría «{texto}»."]
     parecida = buscar_parecida(texto, categorias)
     if parecida:
         lineas.append(f"¿Quisiste decir {parecida.nombre}? Escríbela así en el comando.")
     if categorias:
         lineas.append("Tus categorías son: " + ", ".join(c.nombre for c in categorias) + ".")
-    lineas.append(f"Para crear una nueva, toca «{BOTON_REGISTRAR}» y luego «Nueva categoría».")
+    if not demo:
+        lineas.append(f"Para crear una nueva, toca «{BOTON_REGISTRAR}» y luego «Nueva categoría».")
     return "\n".join(lineas)
 
 
@@ -156,8 +193,35 @@ async def mi_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def inicio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/start y /menu: saluda y muestra el menú con botones."""
-    await update.message.reply_text(BIENVENIDA, reply_markup=MENU)
+    """/start y /menu: saluda y muestra el menú con botones.
+
+    En la demo, la primera vez también le guarda a la persona gastos inventados."""
+    if not es_demo(context):
+        await update.message.reply_text(BIENVENIDA, reply_markup=MENU)
+        return
+    try:
+        async with sesiones_de(context)() as session:
+            await preparar_persona(session, update.effective_user.id, hoy(context))
+    except SQLAlchemyError:
+        logger.exception("No se pudieron preparar los gastos de la demo")
+        await update.message.reply_text(ERROR_BASE_DE_DATOS, reply_markup=MENU)
+        return
+    await update.message.reply_text(BIENVENIDA_DEMO, reply_markup=MENU)
+
+
+async def reiniciar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/reiniciar (solo en la demo): borra los gastos de la persona y le pone otros inventados."""
+    context.user_data.clear()
+    try:
+        async with sesiones_de(context)() as session:
+            cantidad = await reiniciar_persona(session, update.effective_user.id, hoy(context))
+    except SQLAlchemyError:
+        logger.exception("No se pudo reiniciar la demo")
+        await update.message.reply_text(ERROR_BASE_DE_DATOS, reply_markup=MENU)
+        return
+    await update.message.reply_text(
+        f"Listo, borré tus gastos y te dejé {cantidad} gastos inventados nuevos.", reply_markup=MENU
+    )
 
 
 async def texto_libre(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -198,7 +262,9 @@ async def gasto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             categoria = await buscar_por_nombre(session, nuevo.categoria)
             if categoria is None:
                 categorias = await listar_categorias(session)
-                await update.message.reply_text(mensaje_categoria_desconocida(nuevo.categoria, categorias))
+                await update.message.reply_text(
+                    mensaje_categoria_desconocida(nuevo.categoria, categorias, es_demo(context))
+                )
                 return
             guardado = await guardar_gasto(
                 session, update.effective_user.id, nuevo.monto, categoria, nuevo.descripcion, hoy(context)
@@ -434,6 +500,8 @@ async def interpretar_gasto(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         await mensaje.reply_text(ERROR_BASE_DE_DATOS, reply_markup=MENU)
         return
 
+    if not await hay_cupo_para_claude(update, context):
+        return
     await mostrar_escribiendo(update)
     try:
         leido = await interprete.interpretar(mensaje.text, [c.nombre for c in categorias], hoy(context))
@@ -455,6 +523,9 @@ async def interpretar_gasto(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         return
 
     pendiente = nuevo_pendiente(leido, categorias)
+    if es_demo(context):
+        # En la demo no se crean categorías: no se ofrece crear la que propone Claude.
+        pendiente["categoria_nueva"] = None
     context.user_data[PENDIENTE] = pendiente
     try:
         texto, teclado = await contenido_pendiente(context, pendiente)
@@ -479,6 +550,9 @@ async def responder_pregunta(
         )
         return
 
+    # Una pregunta usa una segunda llamada a Claude (la primera fue para saber que era pregunta).
+    if not await hay_cupo_para_claude(update, context):
+        return
     herramientas = HerramientasDeLaBase(sesiones_de(context), update.effective_user.id, categorias)
     await mostrar_escribiendo(update)
     try:
@@ -655,7 +729,7 @@ async def recibir_monto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     context.user_data["monto"] = monto
     await update.message.reply_text(
         f"¿En qué categoría va {formatear_pesos(monto)}?",
-        reply_markup=teclado_categorias(categorias),
+        reply_markup=teclado_categorias(categorias, permitir_nueva=not es_demo(context)),
     )
     return CATEGORIA
 
@@ -686,6 +760,9 @@ async def recordar_botones(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def pedir_nombre_nueva(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
+    if es_demo(context):
+        await query.answer(SIN_CATEGORIAS_NUEVAS, show_alert=True)
+        return CATEGORIA
     await query.answer()
     await query.edit_message_text("Categoría nueva.")
     await query.message.reply_text(
@@ -872,17 +949,22 @@ def conversacion_de_registro(solo_dueno: filters.BaseFilter) -> ConversationHand
         )
 
 
-def register_handlers(application: Application, allowed_user_id: int | None) -> None:
+def register_handlers(application: Application, allowed_user_id: int | None, modo_demo: bool = False) -> None:
     application.add_handler(CommandHandler("miid", mi_id))
 
-    if allowed_user_id is None:
+    if modo_demo:
+        # La demo le responde a cualquiera, pero solo en chats privados (no en grupos).
+        # Cada persona ve solo sus gastos: todas las consultas filtran por su ID de Telegram.
+        solo_dueno = filters.ChatType.PRIVATE
+        application.add_handler(CommandHandler("reiniciar", reiniciar, filters=solo_dueno))
+    elif allowed_user_id is None:
         logger.warning(
             "ALLOWED_USER_ID no está definido: el bot no responderá mensajes "
             "(usa /miid para conocer tu ID)."
         )
         return
-
-    solo_dueno = filters.User(user_id=allowed_user_id)
+    else:
+        solo_dueno = filters.User(user_id=allowed_user_id)
     # La conversación va primero: mientras hay un registro a medias, ella recibe los mensajes.
     # Solo la dueña puede empezarla, así que los pasos siguientes también son solo suyos.
     application.add_handler(conversacion_de_registro(solo_dueno))
@@ -911,6 +993,8 @@ def build_application(
     interprete: Interprete | None = None,
     consultor: Consultor | None = None,
     al_cerrar: Callable[[Application], Awaitable[None]] | None = None,
+    modo_demo: bool = False,
+    tope: Tope | None = None,
 ) -> Application:
     builder = Application.builder().token(token)
     if webhook_mode:
@@ -926,9 +1010,14 @@ def build_application(
     application.bot_data["interprete"] = interprete
     # Responde preguntas sobre los gastos. None si falta ANTHROPIC_API_KEY o CLAUDE_MODEL.
     application.bot_data["consultor"] = consultor
+    # Bot de demo: abierto a cualquiera, sin categorías nuevas y con tope diario de Claude.
+    application.bot_data["modo_demo"] = modo_demo
+    application.bot_data["tope"] = tope if modo_demo else None
+    if modo_demo:
+        logger.info("Modo demo activo: el bot le responde a cualquier persona en chat privado.")
     if interprete is None:
         logger.info("Gastos en lenguaje natural desactivados: falta ANTHROPIC_API_KEY o CLAUDE_MODEL.")
     else:
         logger.info("Gastos en lenguaje natural activos con el modelo %s.", interprete.modelo)
-    register_handlers(application, allowed_user_id)
+    register_handlers(application, allowed_user_id, modo_demo)
     return application

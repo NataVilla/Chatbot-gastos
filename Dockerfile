@@ -18,4 +18,5 @@ RUN useradd --create-home bot
 USER bot
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Prepara la base (la crea si falta y aplica las migraciones) y levanta la app en $PORT.
+CMD ["python", "-m", "app.arranque"]
