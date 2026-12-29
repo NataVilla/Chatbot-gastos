@@ -81,3 +81,22 @@ async def test_crea_la_base_si_falta_en_postgres():
         conexion = await asyncpg.connect(servidor.render_as_string(hide_password=False))
         await conexion.execute(f'DROP DATABASE IF EXISTS "{nombre}"')
         await conexion.close()
+
+
+@pytest.mark.parametrize(
+    "valor, pista",
+    [
+        ("", "está vacía"),
+        ("${{Postgres.DATABASE_URL}}", "sin resolver"),
+        ("no-es-una-url", "postgresql://"),
+    ],
+)
+def test_main_explica_una_database_url_mal_puesta(monkeypatch, caplog, valor, pista):
+    monkeypatch.setenv("DATABASE_URL", valor)
+    monkeypatch.setattr(arranque.DatabaseSettings, "model_config", {"env_file": None, "extra": "ignore"})
+    monkeypatch.setattr(arranque.os, "execvp", lambda *a: pytest.fail("no debía levantar uvicorn"))
+    with pytest.raises(SystemExit):
+        arranque.main()
+    assert "DATABASE_URL" in caplog.text
+    assert pista in caplog.text
+    assert "Traceback" not in caplog.text

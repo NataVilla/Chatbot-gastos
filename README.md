@@ -1,6 +1,6 @@
 # Chatbot de gastos personales
 
-[![Pruebas](https://github.com/NataVilla/chatbot-gastos/actions/workflows/pruebas.yml/badge.svg)](https://github.com/TU_USUARIO/chatbot-gastos/actions/workflows/pruebas.yml)
+[![Pruebas](https://github.com/TU_USUARIO/chatbot-gastos/actions/workflows/pruebas.yml/badge.svg)](https://github.com/TU_USUARIO/chatbot-gastos/actions/workflows/pruebas.yml)
 
 Bot de Telegram para registrar y consultar mis gastos del día a día. Proyecto de portafolio construido por entregas.
 

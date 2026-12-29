@@ -5,6 +5,7 @@ from functools import lru_cache
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 from app.interprete import ESFUERZO_POR_DEFECTO, ESFUERZOS
 
@@ -45,7 +46,26 @@ class DatabaseSettings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def con_driver_async(cls, value: str) -> str:
-        return normalizar_database_url(value.strip())
+        # Los mensajes no muestran la URL: lleva la contraseña de la base.
+        value = value.strip()
+        if not value:
+            raise ValueError(
+                "DATABASE_URL está vacía. En Railway, revisa que exista el servicio de PostgreSQL "
+                "y que la variable sea una referencia a él, por ejemplo ${{Postgres.DATABASE_URL}}."
+            )
+        if "${{" in value:
+            raise ValueError(
+                "DATABASE_URL tiene una referencia de Railway sin resolver. Revisa que el servicio "
+                "de PostgreSQL exista y que el nombre dentro de ${{...}} sea el mismo del servicio."
+            )
+        try:
+            make_url(value)
+        except ArgumentError:
+            raise ValueError(
+                "DATABASE_URL no parece una conexión a una base de datos: debe empezar con "
+                "postgresql:// (o postgres://)."
+            ) from None
+        return normalizar_database_url(value)
 
     @field_validator("nombre_base", mode="before")
     @classmethod

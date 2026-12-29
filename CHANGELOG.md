@@ -2,6 +2,12 @@
 
 Todos los cambios importantes del proyecto. El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y las versiones siguen [versionado semántico](https://semver.org/lang/es/).
 
+## 2.3.1 - 2026-12-29
+
+### Arreglado
+
+- Si `DATABASE_URL` llega vacía, con una referencia de Railway sin resolver (`${{...}}`) o con algo que no es una conexión, el arranque explica en una línea qué revisar, en lugar de mostrar un error largo de SQLAlchemy. El mensaje nunca muestra la URL, porque lleva la contraseña.
+
 ## 2.3.0 - 2026-12-29
 
 ### Agregado

@@ -21,6 +21,7 @@ from pathlib import Path
 import asyncpg
 from alembic import command
 from alembic.config import Config
+from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
 from app.config import DatabaseSettings
@@ -140,6 +141,12 @@ def comando_uvicorn(puerto: str | None) -> list[str]:
 def main() -> None:
     try:
         preparar_base(DatabaseSettings().database_url)
+    except ValidationError as error:
+        # Una variable mal puesta: se explica cuál y por qué, sin mostrar su valor.
+        for detalle in error.errors(include_input=False, include_url=False):
+            campo = ".".join(str(parte) for parte in detalle["loc"]).upper() or "Configuración"
+            logger.error("%s: %s", campo, detalle["msg"].removeprefix("Value error, "))
+        raise SystemExit(1) from None
     except ArranqueFallido as error:
         logger.error("%s", error)
         raise SystemExit(1) from error
